@@ -37,17 +37,22 @@ type PlatformConfig struct {
 	UnsubscribeURLTemplate string `yaml:"unsubscribe_url_template"`
 }
 
-// PlatformTransportConfig is one shared SMTP account.
+// PlatformTransportConfig is one shared SMTP account or provider API account.
 type PlatformTransportConfig struct {
 	// ID is the local name; the API and the store see it as `sys:<id>`.
 	ID   string `yaml:"id"`
 	Name string `yaml:"name"`
 
+	Kind string `yaml:"kind"` // smtp (default) | cloudflare
+
+	// Host, Port, TLS and Username are smtp only.
 	Host     string `yaml:"host"`
 	Port     int    `yaml:"port"`
 	TLS      string `yaml:"tls"` // none | starttls (default) | tls
 	Username string `yaml:"username"`
-	Password string `yaml:"password"`
+	// AccountID is cloudflare only.
+	AccountID string `yaml:"account_id"`
+	Password  string `yaml:"password"` // the SMTP password, or the API token
 
 	MaxConns int `yaml:"max_conns"`
 	// RatePerSecond is the whole relay's cluster-wide capacity, shared by
@@ -155,7 +160,9 @@ func (p PlatformConfig) ToHost() host.Platform {
 	for _, t := range p.Transports {
 		out.Transports = append(out.Transports, host.PlatformTransport{
 			ID: trimLower(t.ID), Name: t.Name,
-			Host: strings.TrimSpace(t.Host), Port: t.Port,
+			Kind:      store.TransportKind(trimLower(t.Kind)),
+			AccountID: strings.TrimSpace(t.AccountID),
+			Host:      strings.TrimSpace(t.Host), Port: t.Port,
 			TLS: store.TLSMode(trimLower(t.TLS)), Username: t.Username, Password: t.Password,
 			MaxConns: t.MaxConns, RatePerSecond: t.RatePerSecond,
 			PerTenantRatePerSecond: t.PerTenantRatePerSecond,

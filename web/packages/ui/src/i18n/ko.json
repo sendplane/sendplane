@@ -360,7 +360,20 @@
     "domainRatesHint": "한 줄에 `도메인=속도` 하나씩. 예: gmail.com=5",
     "statusReason": "사유",
     "statusChangedAt": "변경 시각",
-    "health": "서킷 상태"
+    "health": "서킷 상태",
+    "endpoint": "엔드포인트",
+    "kind": "유형",
+    "kinds": {
+      "smtp": "SMTP",
+      "cloudflare": "Cloudflare Email Service"
+    },
+    "accountId": "계정 ID",
+    "accountIdHint": "16진수 32자. Cloudflare 대시보드에서 확인합니다.",
+    "apiToken": "API 토큰",
+    "apiTokenSet": "토큰이 저장되어 있습니다. 비워 두면 유지됩니다.",
+    "apiTokenHint": "Email Sending Write 권한이 있는 토큰이어야 합니다.",
+    "concurrentRequests": "동시 요청 수",
+    "cloudflareNote": "Cloudflare는 이 서비스로 트랜잭션 메일만 허용합니다. 캠페인이나 마케팅 메일은 보낼 수 없습니다."
   },
   "sender": {
     "title": "발신자",

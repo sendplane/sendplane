@@ -182,6 +182,23 @@ func (h *healthTracker) due(now time.Time) []probeTarget {
 	return out
 }
 
+// allowDelivery ends the wait for the next probe, so that usable lets the next
+// delivery through. It undoes what due did for a transport that turned out to
+// have no probe: due's push would otherwise keep moving the instant at which
+// a delivery may try.
+func (h *healthTracker) allowDelivery(tenantID, transportID string, now time.Time) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.state(tenantID, transportID).nextProbe = now
+}
+
+// unhealthy reports whether this replica's own circuit is open.
+func (h *healthTracker) unhealthy(tenantID, transportID string) bool {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.state(tenantID, transportID).status == store.TransportUnhealthy
+}
+
 // recover marks a transport healthy after a successful probe.
 func (h *healthTracker) recover(ctx context.Context, t *tenantState, tr *store.Transport, s *Sender) {
 	now := s.cfg.Clock()
@@ -223,6 +240,33 @@ func (s *Sender) statusUntil(status store.TransportStatus, now time.Time) time.T
 	return now.Add(s.cfg.TransportProbeInterval)
 }
 
+// sentAsProbe reports whether a delivery that transportUsable let through is
+// the probe of an unhealthy transport. Only a driver without a probe of its
+// own depends on that (ADR-0020); for the others probeTransports decides.
+func (s *Sender) sentAsProbe(t *tenantState, drv driver, tr *store.Transport) bool {
+	if _, ok := drv.(prober); ok {
+		return false
+	}
+	return tr.Status == store.TransportUnhealthy || s.health.unhealthy(limitScope(t.id, tr), tr.ID)
+}
+
+// recordProbeDelivery persists what a delivery sent as a probe found out, when
+// it was not a transition of this replica's own circuit. A failure has to open
+// a new window: with the old one elapsed nothing else holds back the rest of
+// the queue, which would all be sent at an API that refuses it. A success has
+// to clear a status another replica, or this one before a restart, wrote.
+//
+// Several deliveries can be in flight as probes at once. The first verdict
+// invalidates the cached row, so the others see it here and write nothing.
+func (s *Sender) recordProbeDelivery(ctx context.Context, t *tenantState, tr *store.Transport, status store.TransportStatus, reason string, now time.Time) {
+	cur, err := s.transportFor(ctx, t, tr.ID, now)
+	if err == nil && cur.Status == status &&
+		(status == store.TransportHealthy || cur.StatusUntil.After(now)) {
+		return
+	}
+	s.setTransportStatus(ctx, t, tr, status, reason, s.statusUntil(status, now))
+}
+
 // setTransportStatus persists a transport status transition. It re-reads the
 // row first: the cached copy may be stale, and Update is optimistic on
 // Version, so writing the cached row would fight the API.
@@ -259,7 +303,9 @@ func (s *Sender) setTransportStatus(ctx context.Context, t *tenantState, transpo
 			t.transports.invalidate(transportID)
 			s.cfg.Metrics.Count(MetricTransport, 1, "transport", transportID, "status", status.String())
 			if status == store.TransportUnhealthy {
-				s.pool.CloseTransport(transportID)
+				if drv, ok := s.drivers[tr.Kind.Normalized()]; ok {
+					drv.closeTransport(transportID)
+				}
 			}
 			s.cfg.Logger.Warn("sendplane: transport status changed",
 				"tenant", t.id, "transport", transportID, "shared", transport.Shared,

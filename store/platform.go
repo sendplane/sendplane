@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"fmt"
+	"regexp"
 	"strings"
 )
 
@@ -76,7 +77,16 @@ func (k UseKind) String() string { return string(k) }
 // the system tenant runs on its own behalf regardless.
 func DefaultSenderUses() []UseKind { return []UseKind{UseCampaign, UseTransactional} }
 
-// PlatformTransport is a shared SMTP account. The fields mirror Transport
+// cloudflareAccountID is the shape of a Cloudflare account ID.
+var cloudflareAccountID = regexp.MustCompile(`^[0-9a-f]{32}$`)
+
+// ValidCloudflareAccountID reports whether id can be a Cloudflare account ID.
+// It is checked before a transport is accepted because the ID becomes a path
+// segment of the API URL the token is sent to.
+func ValidCloudflareAccountID(id string) bool { return cloudflareAccountID.MatchString(id) }
+
+// PlatformTransport is a shared account mail is handed over to: an SMTP relay
+// or a provider API, depending on Kind. The fields mirror Transport
 // minus the tenant and the runtime state: state is never configured, and
 // configuration is never stored.
 type PlatformTransport struct {
@@ -84,11 +94,18 @@ type PlatformTransport struct {
 	ID   string
 	Name string
 
+	// Kind selects which of the fields below mean anything; empty is smtp.
+	Kind TransportKind
+
+	// Host, Port, TLS and Username are SMTP only.
 	Host     string
 	Port     int
 	TLS      TLSMode
 	Username string
-	// Password is the plaintext from configuration. WithPlatform encrypts it
+	// AccountID is the provider account the API is called for. Cloudflare only.
+	AccountID string
+	// Password is the SMTP password, or the API token of an API kind, as
+	// plaintext from configuration. WithPlatform encrypts it
 	// in memory with the host's cipher before it ever reaches a caller, so the
 	// sender's existing decrypt path is unchanged.
 	Password string
@@ -275,15 +292,7 @@ func (c PlatformCatalog) Validate() error {
 		if strings.TrimSpace(t.Name) == "" {
 			add("platform.transports[%d].name is required", i)
 		}
-		if strings.TrimSpace(t.Host) == "" {
-			add("platform.transports[%d].host is required", i)
-		}
-		if t.Port <= 0 || t.Port > 65535 {
-			add("platform.transports[%d].port must be between 1 and 65535", i)
-		}
-		if !validTLS(t.TLS) {
-			add("platform.transports[%d].tls %q is not none, starttls or tls", i, t.TLS)
-		}
+		validatePlatformTransportKind(add, i, t)
 		if t.RatePerSecond < 0 || t.PerTenantRatePerSecond < 0 || t.MaxConns < 0 {
 			add("platform.transports[%d] has a negative rate or connection count", i)
 		}
@@ -367,6 +376,47 @@ func (c PlatformCatalog) Validate() error {
 		return fmt.Errorf("invalid platform config:\n  - %s", strings.Join(errs, "\n  - "))
 	}
 	return nil
+}
+
+// validatePlatformTransportKind checks the fields that depend on the kind. A
+// field of the other kind is refused rather than ignored: it would later be
+// read as something sendplane uses.
+func validatePlatformTransportKind(add func(string, ...any), i int, t PlatformTransport) {
+	switch t.Kind.Normalized() {
+	case TransportSMTP:
+		if strings.TrimSpace(t.Host) == "" {
+			add("platform.transports[%d].host is required", i)
+		}
+		if t.Port <= 0 || t.Port > 65535 {
+			add("platform.transports[%d].port must be between 1 and 65535", i)
+		}
+		if !validTLS(t.TLS) {
+			add("platform.transports[%d].tls %q is not none, starttls or tls", i, t.TLS)
+		}
+		if t.AccountID != "" {
+			add("platform.transports[%d].account_id is not allowed for an smtp transport", i)
+		}
+	case TransportCloudflare:
+		if !ValidCloudflareAccountID(t.AccountID) {
+			add("platform.transports[%d].account_id must be 32 lowercase hex characters", i)
+		}
+		if t.Password == "" {
+			add("platform.transports[%d].password (the API token) is required for a cloudflare transport", i)
+		}
+		for _, f := range []struct {
+			name string
+			set  bool
+		}{
+			{"host", t.Host != ""}, {"port", t.Port != 0},
+			{"tls", t.TLS != ""}, {"username", t.Username != ""},
+		} {
+			if f.set {
+				add("platform.transports[%d].%s is not allowed for a cloudflare transport", i, f.name)
+			}
+		}
+	default:
+		add("platform.transports[%d].kind %q is not smtp or cloudflare", i, t.Kind)
+	}
 }
 
 // checkPlatformID validates one catalog ID and records it in seen. The local

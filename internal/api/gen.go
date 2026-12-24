@@ -646,6 +646,24 @@ func (e TLSMode) Valid() bool {
 	}
 }
 
+// Defines values for TransportKind.
+const (
+	TransportKindCloudflare TransportKind = "cloudflare"
+	TransportKindSMTP       TransportKind = "smtp"
+)
+
+// Valid indicates whether the value is a known member of the TransportKind enum.
+func (e TransportKind) Valid() bool {
+	switch e {
+	case TransportKindCloudflare:
+		return true
+	case TransportKindSMTP:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for TransportStatus.
 const (
 	Cooldown  TransportStatus = "cooldown"
@@ -3082,20 +3100,24 @@ type TrackingConfig struct {
 	SigningKeys *[]SigningKeyInfo `json:"signing_keys,omitempty"`
 }
 
-// Transport An SMTP account, its rate limits and its circuit state.
+// Transport An account mail is handed over to, its rate limits and its circuit
+// state. `kind` decides which connection fields are present: `host`,
+// `port`, `tls` and `username` for `smtp`, `account_id` for `cloudflare`.
 //
 // A `shared` transport is the operator's, resolved from configuration
 // and listed only for the system tenant: an ordinary tenant never sees
 // the relay behind the shared sender it is allowed to use (ADR-0017).
 type Transport struct {
+	// AccountId Provider account ID. `cloudflare` only.
+	AccountId *string    `json:"account_id,omitempty"`
 	CreatedAt *time.Time `json:"created_at,omitempty"`
 
 	// DomainRatePerSecond Per recipient-domain rate caps, keyed by domain (`gmail.com`).
 	DomainRatePerSecond *map[string]float64 `json:"domain_rate_per_second,omitempty"`
 
-	// HasPassword Whether a password is stored. The password itself is never returned.
-	HasPassword *bool  `json:"has_password,omitempty"`
-	Host        string `json:"host"`
+	// HasPassword Whether a password (or API token) is stored. It is never returned.
+	HasPassword *bool   `json:"has_password,omitempty"`
+	Host        *string `json:"host,omitempty"`
 
 	// Id An entity ID.
 	//
@@ -3114,10 +3136,15 @@ type Transport struct {
 	// Examples: 0191f3d2-9c4e-7a1b-8f00-2b6c1d8e4a55, sys:default
 	Id ResourceId `json:"id"`
 
-	// MaxConns Connection pool size per sender replica.
+	// Kind The protocol mail is handed over with: `smtp` (the default) or
+	// `cloudflare`, the Cloudflare Email Service REST API (ADR-0020).
+	Kind TransportKind `json:"kind"`
+
+	// MaxConns Per sender replica: SMTP connection pool size, or concurrent
+	// requests to a provider API.
 	MaxConns *int32 `json:"max_conns,omitempty"`
 	Name     string `json:"name"`
-	Port     int32  `json:"port"`
+	Port     *int32 `json:"port,omitempty"`
 
 	// RatePerSecond Cluster-wide target rate, split across active sender replicas. 0 is unlimited.
 	RatePerSecond *float64 `json:"rate_per_second,omitempty"`
@@ -3168,20 +3195,40 @@ type TransportHealth struct {
 	TransportId ResourceId `json:"transport_id"`
 }
 
-// TransportInput defines model for TransportInput.
+// TransportInput `kind` decides which fields apply, and a field of the other kind is a
+// `422` rather than ignored:
+//
+//   - `smtp` (default): `host` and `port` are required, `tls`, `username`
+//     and `password` are optional.
+//   - `cloudflare`: `account_id` and `password` (an API token with the
+//     *Email Sending Write* permission) are required.
+//
+// `kind` cannot be changed after creation; an update may omit it.
 type TransportInput struct {
+	// AccountId Cloudflare account ID, 32 lowercase hex characters.
+	AccountId           *string             `json:"account_id,omitempty"`
 	DomainRatePerSecond *map[string]float64 `json:"domain_rate_per_second,omitempty"`
-	Host                string              `json:"host"`
-	MaxConns            *int32              `json:"max_conns,omitempty"`
-	Name                string              `json:"name"`
+	Host                *string             `json:"host,omitempty"`
 
-	// Password Encrypted at rest by the host's `SecretCipher`. Omit on update to keep the stored one.
+	// Kind The protocol mail is handed over with: `smtp` (the default) or
+	// `cloudflare`, the Cloudflare Email Service REST API (ADR-0020).
+	Kind     *TransportKind `json:"kind,omitempty"`
+	MaxConns *int32         `json:"max_conns,omitempty"`
+	Name     string         `json:"name"`
+
+	// Password The SMTP password, or the API token for `cloudflare`. Encrypted at
+	// rest by the host's `SecretCipher`. Omit on update to keep the
+	// stored one.
 	Password      *string  `json:"password,omitempty"`
-	Port          int32    `json:"port"`
+	Port          *int32   `json:"port,omitempty"`
 	RatePerSecond *float64 `json:"rate_per_second,omitempty"`
 	Tls           *TLSMode `json:"tls,omitempty"`
 	Username      *string  `json:"username,omitempty"`
 }
+
+// TransportKind The protocol mail is handed over with: `smtp` (the default) or
+// `cloudflare`, the Cloudflare Email Service REST API (ADR-0020).
+type TransportKind string
 
 // TransportList defines model for TransportList.
 type TransportList struct {
@@ -3198,14 +3245,22 @@ type TransportStatus string
 
 // TransportUpdate Transport replacement carrying the read version.
 type TransportUpdate struct {
+	// AccountId Cloudflare account ID, 32 lowercase hex characters.
+	AccountId           *string             `json:"account_id,omitempty"`
 	DomainRatePerSecond *map[string]float64 `json:"domain_rate_per_second,omitempty"`
-	Host                string              `json:"host"`
-	MaxConns            *int32              `json:"max_conns,omitempty"`
-	Name                string              `json:"name"`
+	Host                *string             `json:"host,omitempty"`
 
-	// Password Encrypted at rest by the host's `SecretCipher`. Omit on update to keep the stored one.
+	// Kind The protocol mail is handed over with: `smtp` (the default) or
+	// `cloudflare`, the Cloudflare Email Service REST API (ADR-0020).
+	Kind     *TransportKind `json:"kind,omitempty"`
+	MaxConns *int32         `json:"max_conns,omitempty"`
+	Name     string         `json:"name"`
+
+	// Password The SMTP password, or the API token for `cloudflare`. Encrypted at
+	// rest by the host's `SecretCipher`. Omit on update to keep the
+	// stored one.
 	Password      *string  `json:"password,omitempty"`
-	Port          int32    `json:"port"`
+	Port          *int32   `json:"port,omitempty"`
 	RatePerSecond *float64 `json:"rate_per_second,omitempty"`
 	Tls           *TLSMode `json:"tls,omitempty"`
 	Username      *string  `json:"username,omitempty"`

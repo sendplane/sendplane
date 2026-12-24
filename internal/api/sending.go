@@ -36,11 +36,16 @@ func (s *server) CreateTransport(ctx context.Context, req CreateTransportRequest
 	if req.Body == nil {
 		return nil, errBadRequest("a request body is required")
 	}
+	kind, err := transportKindIn(req.Body.Kind, store.TransportSMTP)
+	if err != nil {
+		return nil, err
+	}
 	// The ID is assigned here, not by the store, because the password is
 	// encrypted bound to it (store.TransportPasswordContext).
-	tr := &store.Transport{ID: store.NewID(), TenantID: t.id}
+	tr := &store.Transport{ID: store.NewID(), TenantID: t.id, Kind: kind}
 	if err := s.applyTransport(ctx, tr, TransportUpdate{
-		Name: req.Body.Name, Host: req.Body.Host, Port: req.Body.Port, Tls: req.Body.Tls,
+		Name: req.Body.Name, Kind: req.Body.Kind, AccountId: req.Body.AccountId,
+		Host: req.Body.Host, Port: req.Body.Port, Tls: req.Body.Tls,
 		Username: req.Body.Username, Password: req.Body.Password, MaxConns: req.Body.MaxConns,
 		RatePerSecond: req.Body.RatePerSecond, DomainRatePerSecond: req.Body.DomainRatePerSecond,
 	}); err != nil {
@@ -121,26 +126,60 @@ func (s *server) GetTransportHealth(ctx context.Context, req GetTransportHealthR
 	}), nil
 }
 
+// applyTransport validates in against the kind tr already has and copies it
+// over. A field of the other kind is refused rather than ignored, for the same
+// reason as on a webhook probe mailbox (ADR-0016).
 func (s *server) applyTransport(ctx context.Context, tr *store.Transport, in TransportUpdate) error {
 	if err := requireNonEmpty("name", in.Name); err != nil {
 		return err
 	}
-	if err := requireNonEmpty("host", in.Host); err != nil {
-		return err
-	}
-	if in.Port <= 0 || in.Port > 65535 {
-		return errInvalid("port must be between 1 and 65535")
-	}
-	mode, err := tlsModeIn(in.Tls)
+	stored := tr.Kind.Normalized()
+	kind, err := transportKindIn(in.Kind, stored)
 	if err != nil {
 		return err
 	}
+	// The stored credential was entered for one service and must never be
+	// presented to another, which is what a change of kind that kept the
+	// password would do.
+	if kind != stored {
+		return errInvalid("kind cannot be changed from %s; create a new transport", stored)
+	}
+
+	var mode store.TLSMode
+	switch kind {
+	case store.TransportSMTP:
+		if err := requireNonEmpty("host", deref(in.Host)); err != nil {
+			return err
+		}
+		if port := deref(in.Port); port <= 0 || port > 65535 {
+			return errInvalid("port must be between 1 and 65535")
+		}
+		if deref(in.AccountId) != "" {
+			return errInvalid("account_id is not allowed for an smtp transport")
+		}
+		if mode, err = tlsModeIn(in.Tls); err != nil {
+			return err
+		}
+	case store.TransportCloudflare:
+		if field := cloudflareExtraField(in); field != "" {
+			return errInvalid("%s is not allowed for a cloudflare transport", field)
+		}
+		if !store.ValidCloudflareAccountID(deref(in.AccountId)) {
+			return errInvalid("account_id is required and must be 32 lowercase hex characters")
+		}
+	}
+
 	pw, err := s.secret(ctx, in.Password, tr.Password, store.TransportPasswordContext(tr))
 	if err != nil {
 		return err
 	}
-	tr.Name, tr.Host, tr.Port, tr.TLS = in.Name, in.Host, int(in.Port), mode
+	if kind == store.TransportCloudflare && len(pw) == 0 {
+		return errInvalid("password (the API token) is required for a cloudflare transport")
+	}
+	tr.Name, tr.Kind = in.Name, kind
+	tr.Host, tr.Port, tr.TLS = deref(in.Host), int(deref(in.Port)), mode
 	tr.Username = deref(in.Username)
+	tr.AccountID = deref(in.AccountId)
 	tr.Password = pw
 	tr.MaxConns = int(deref(in.MaxConns))
 	tr.RatePerSecond = deref(in.RatePerSecond)
@@ -151,11 +190,40 @@ func (s *server) applyTransport(ctx context.Context, tr *store.Transport, in Tra
 	return nil
 }
 
+// transportKindIn validates the kind; an omitted one means def, which is smtp
+// on create and the stored kind on update.
+func transportKindIn(k *TransportKind, def store.TransportKind) (store.TransportKind, error) {
+	if k == nil || *k == "" {
+		return def, nil
+	}
+	out := store.TransportKind(*k)
+	if !out.Valid() {
+		return "", errInvalid("kind %q is not smtp or cloudflare", string(*k))
+	}
+	return out, nil
+}
+
+// cloudflareExtraField names the first SMTP field a cloudflare transport must
+// not carry, or "".
+func cloudflareExtraField(in TransportUpdate) string {
+	switch {
+	case deref(in.Host) != "":
+		return "host"
+	case deref(in.Port) != 0:
+		return "port"
+	case deref(in.Tls) != "":
+		return "tls"
+	case deref(in.Username) != "":
+		return "username"
+	}
+	return ""
+}
+
 func transportOut(v *store.Transport) Transport {
+	kind := v.Kind.Normalized()
 	out := Transport{
 		Id: rid(v.ID), Shared: sharedOut(v.Shared),
-		Name: v.Name, Host: v.Host, Port: clampInt32(v.Port),
-		Tls: tlsModeOut(v.TLS), Username: strPtr(v.Username),
+		Name: v.Name, Kind: TransportKind(kind),
 		// The password is writeOnly; only its presence is reported.
 		HasPassword:     ptr(len(v.Password) > 0),
 		MaxConns:        i32(v.MaxConns),
@@ -163,6 +231,13 @@ func transportOut(v *store.Transport) Transport {
 		StatusReason:    strPtr(v.StatusReason),
 		StatusChangedAt: timePtr(v.StatusChangedAt),
 		Version:         ptr(v.Version), CreatedAt: timePtr(v.CreatedAt), UpdatedAt: timePtr(v.UpdatedAt),
+	}
+	switch kind {
+	case store.TransportSMTP:
+		out.Host, out.Port = ptr(v.Host), ptr(clampInt32(v.Port))
+		out.Tls, out.Username = tlsModeOut(v.TLS), strPtr(v.Username)
+	case store.TransportCloudflare:
+		out.AccountId = strPtr(v.AccountID)
 	}
 	if v.RatePerSecond != 0 {
 		out.RatePerSecond = ptr(v.RatePerSecond)

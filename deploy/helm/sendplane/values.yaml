@@ -195,6 +195,14 @@ config:
   #       password: ${SENDPLANE_PLATFORM_RELAY_PASSWORD}
   #       rate_per_second: 200
   #       per_tenant_rate_per_second: 20
+  #     # Cloudflare Email Service REST API (no host, port, tls or username).
+  #     # The token needs "Email Sending Write". Cloudflare allows transactional
+  #     # mail only: give a sender bound to it uses: [transactional].
+  #     - id: shared-cf
+  #       name: Shared Cloudflare
+  #       kind: cloudflare
+  #       account_id: 0123456789abcdef0123456789abcdef
+  #       password: ${SENDPLANE_CLOUDFLARE_API_TOKEN}
   #   domains:
   #     - id: shared
   #       domain: mail.example.com

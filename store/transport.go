@@ -14,20 +14,59 @@ const (
 	TLSImplicit TLSMode = "tls"
 )
 
-// Transport is an SMTP account.
+// TransportKind is the protocol a transport hands mail over with (ADR-0020).
+type TransportKind string
+
+const (
+	// TransportSMTP is an SMTP relay or MX. It is the default: a row written
+	// before the kind existed has an empty kind and is one of these.
+	TransportSMTP TransportKind = "smtp"
+	// TransportCloudflare is the Cloudflare Email Service REST API.
+	TransportCloudflare TransportKind = "cloudflare"
+)
+
+// Normalized maps the empty kind to TransportSMTP.
+func (k TransportKind) Normalized() TransportKind {
+	if k == "" {
+		return TransportSMTP
+	}
+	return k
+}
+
+// Valid reports whether k is a kind this version knows. Empty is valid.
+func (k TransportKind) Valid() bool {
+	switch k.Normalized() {
+	case TransportSMTP, TransportCloudflare:
+		return true
+	}
+	return false
+}
+
+// Transport is an account mail is handed over to: an SMTP relay or a provider
+// API, depending on Kind.
 type Transport struct {
 	ID       string
 	TenantID string
 	Name     string
 
+	// Kind selects which of the fields below mean anything. It does not change
+	// after creation: the stored credential belongs to the kind it was entered
+	// for, and must never be presented to another service.
+	Kind TransportKind
+
+	// Host, Port, TLS and Username are SMTP only.
 	Host     string
 	Port     int
 	TLS      TLSMode
 	Username string
-	// Password is encrypted at rest by the host's SecretCipher.
+	// AccountID is the provider account the API is called for. Cloudflare only.
+	AccountID string
+	// Password is the SMTP password, or the API token of an API kind. It is
+	// encrypted at rest by the host's SecretCipher.
 	Password []byte
 
-	// MaxConns is the connection pool size per sender replica.
+	// MaxConns is the connection pool size per sender replica: open SMTP
+	// connections, or concurrent requests to a provider API.
 	MaxConns int
 	// RatePerSecond is the cluster-wide target rate, divided across active
 	// sender replicas (architecture 8.2). Zero means unlimited.

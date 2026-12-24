@@ -58,6 +58,10 @@ type transportDoc struct {
 	StatusReason        string             `bson:"status_reason"`
 	StatusChangedAt     *time.Time         `bson:"status_changed_at"`
 	StatusUntil         *time.Time         `bson:"status_until"`
+	// Absent on documents written before the kind existed, which decodes as
+	// "" and therefore as smtp.
+	Kind      string `bson:"kind"`
+	AccountID string `bson:"account_id"`
 }
 
 func transportMeta() meta[store.Transport, transportDoc] {
@@ -78,11 +82,13 @@ func transportMeta() meta[store.Transport, transportDoc] {
 				DomainRatePerSecond: v.DomainRatePerSecond, Shared: v.Shared,
 				Status: int32(v.Status), StatusReason: v.StatusReason,
 				StatusChangedAt: encTime(v.StatusChangedAt), StatusUntil: encTime(v.StatusUntil),
+				Kind: string(v.Kind), AccountID: v.AccountID,
 			}
 		},
 		dec: func(d *transportDoc) *store.Transport {
 			return &store.Transport{
 				ID: d.ID, TenantID: d.TenantID, Name: d.Name,
+				Kind: store.TransportKind(d.Kind), AccountID: d.AccountID,
 				Host: d.Host, Port: int(d.Port), TLS: store.TLSMode(d.TLS),
 				Username: d.Username, Password: d.Password,
 				MaxConns: int(d.MaxConns), RatePerSecond: d.RatePerSecond,

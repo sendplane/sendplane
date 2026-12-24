@@ -246,7 +246,7 @@ func (e *env) seedSender() Sender {
 	e.t.Helper()
 	e.seedSendingDomain("example.com")
 	tr := decodeInto[Transport](e.t, e.do(http.MethodPost, "/api/v1/transports", TransportInput{
-		Name: "relay", Host: "smtp.example.com", Port: 587, Password: ptr("s3cret"),
+		Name: "relay", Host: ptr("smtp.example.com"), Port: ptr(int32(587)), Password: ptr("s3cret"),
 		Username: ptr("mailer"),
 	}), http.StatusCreated)
 	return decodeInto[Sender](e.t, e.do(http.MethodPost, "/api/v1/senders", SenderInput{

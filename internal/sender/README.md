@@ -1,7 +1,7 @@
 # internal/sender
 
-claim → 렌더 → SMTP 루프. 설계 근거는 [architecture.md §4.1–4.2, §8, §9.2, §10, §16](../../docs/architecture.md),
-[ADR-0002](../../docs/adr/0002-store-as-queue.md) · [ADR-0003](../../docs/adr/0003-delivery-attempt-model.md) · [ADR-0011](../../docs/adr/0011-tracking-and-unsubscribe.md).
+claim → 렌더 → 발송 루프. 메일을 넘기는 방식은 transport의 `Kind` 마다 드라이버로 나뉩니다(SMTP, Cloudflare Email Service). 설계 근거는 [architecture.md §4.1–4.2, §8, §9.2, §10, §16](../../docs/architecture.md),
+[ADR-0002](../../docs/adr/0002-store-as-queue.md) · [ADR-0003](../../docs/adr/0003-delivery-attempt-model.md) · [ADR-0011](../../docs/adr/0011-tracking-and-unsubscribe.md) · ADR-0020(transport kind).
 
 ## 루프 (§8.1)
 
@@ -32,16 +32,17 @@ Run
    `secret` 을 로컬로 선언(`assign`/`capture`/`for`/`tablerow`/`increment`/`decrement`, `t` 의 `secret:` 인자)한 레거시 템플릿은 비밀 템플릿이 아닙니다.
 1. 테넌트 설정(짧은 TTL 캐시, `store.LoadTenantSettings` — 행이 없으면 기본값으로 **만들고** 읽습니다) → 캠페인 / MessageVersion(불변, 영구 캐시) / Sender / Transport / SendingDomain
 2. suppression (`SuppressionEnabled` && lane ≠ probe) → `suppressed`. `lane=probe`는 수신거부·클릭 재작성·오픈 픽셀에서도 전부 빠집니다(§11.2, ADR-0012)
-3. transport를 쓸 수 있는지 판정(아래 "transport 상태") — 못 쓰면 delivery는 **queued 유지**(시도 미소모)
+3. transport를 쓸 수 있는지 판정(아래 "transport 상태") — 못 쓰면 delivery는 **queued 유지**(시도 미소모).
+   이 버전이 모르는 `Kind` 도 queued + 30초, 시도 미소모입니다: 롤링 업그레이드 중에 구버전 replica가 새 kind를 만날 수 있습니다
 4. 수신거부 목적지: **수신자 변수(`Delivery.UnsubscribeURL` → `Vars["unsubscribe_url"]`) > 테넌트 Liquid 템플릿 > `Hooks.UnsubscribeURL`**
 5. 모드별 링크 결정(아래 표) → `{{ unsubscribe_url }}` 바인딩에 **렌더 전에** 주입
 6. `PrepareChain(version, recipient.locale, campaign.default_locale)` → `Render`
 7. 클릭 재작성(링크마다 토큰) → 오픈 픽셀 삽입 (§9.2). sensitive delivery는 둘 다 하지 않습니다(수신거부 링크·헤더는 유지)
 8. `Hooks.BeforeSend` — `ErrSkip` → `suppressed`, 그 밖의 에러 → transient(재시도 소모)
-9. MIME 조립 + 헤더 인젝션 검사 + 선택적 DKIM 서명. 커스텀 헤더는 `Delivery.Headers`(POST /messages) + `Vars["probe_token"]`(→ `X-Sendplane-Probe`) + `BeforeSend`가 더한 것이고, 셋 다 같은 화이트리스트(`ValidateCustomHeader`)를 통과해야 합니다
+9. 드라이버의 `encode`: 본문·헤더 인젝션 검사 뒤 SMTP는 MIME 조립 + 선택적 DKIM 서명, Cloudflare는 JSON 본문. 커스텀 헤더는 `Delivery.Headers`(POST /messages) + `Vars["probe_token"]`(→ `X-Sendplane-Probe`) + `BeforeSend`가 더한 것이고, 셋 다 같은 화이트리스트(`ValidateCustomHeader`)를 통과해야 합니다
 10. 레이트리밋 대기(transport 버킷, (transport, 수신 도메인) 버킷). sensitive delivery는 `secret_expires_at` 까지만 기다리고,
     그 기한이 대기를 끝내면 permanent `failed`(`secret expired`)입니다(종료로 끊긴 대기는 지금처럼 requeue).
-11. 풀 커넥션으로 전송 → `Classify` → 250이면 **즉시 `MarkSent`**, 결과는 배치 `Complete`.
+11. 드라이버의 `open`(SMTP는 풀 커넥션, Cloudflare는 동시 요청 슬롯) → `send` → `Classify` → 성공이면 **즉시 `MarkSent`**, 결과는 배치 `Complete`.
     sensitive delivery는 커넥션을 받은 직후, RCPT·DATA 전에 만료를 한 번 더 봅니다 — 지났으면 커넥션은 풀로 돌려보내고
     `failed`(`secret expired`), 아무것도 보내지 않습니다. 비밀은 `DeliverySecretContext` 가 `email`(RCPT 문자열 그대로)의 해시에
     묶으므로, `email` 만 바꾼 행은 복호화되지 않습니다.
@@ -72,11 +73,39 @@ Run
 | `classify.go` | SMTP 코드·enhanced·본문 → `store.ErrorClass` 규칙 테이블 |
 | `policy.go` | 재시도/백오프/지터, `IncrementAttempt`, auth → queued |
 | `ratelimit.go` | 토큰 버킷 + 워커 수 분할 + AIMD |
-| `pool.go` | transport별 커넥션 풀 |
+| `driver.go` | `driver`/`session`/`prober` 인터페이스와 SMTP 드라이버(ADR-0020) |
+| `pool.go` | SMTP transport별 커넥션 풀 |
+| `cloudflare.go` | Cloudflare 드라이버: JSON 본문, 동시 요청 제한, 응답 분류 |
 | `results.go` | `Complete` 배치 커밋 + `delivery.sent`/`delivery.failed` outbox (§12) |
 | `health.go` | transport 서킷(cooldown/unhealthy) + `StatusUntil` 영속화/조정 |
 | `cache.go` | 테넌트별 TTL 캐시, 복호화된 비밀 캐시 |
 | `metrics.go` | 메트릭 이름 상수 (싱크는 `host.Metrics`) |
+
+## 드라이버 (ADR-0020)
+
+`Sender.send` 는 `Kind` 로 드라이버를 고르고 `encode → open → send → release` 순서로 부릅니다. 렌더, 레이트리밋,
+재시도 정책, transport 서킷은 드라이버 바깥에 있어 모든 kind가 같이 씁니다. 새 kind는 `driver` 를 구현하고
+`New` 의 `drivers` 맵에 넣으면 됩니다. 메일 없이 상태를 확인할 수 있는 드라이버만 `prober` 도 구현합니다.
+
+| | `smtp` | `cloudflare` |
+|---|---|---|
+| 형식 | MIME, 선택적 DKIM 서명 | `POST /accounts/{account_id}/email/sending/send` JSON |
+| 자격 증명 | `Username` + `Password` | `AccountID` + `Password`(API 토큰) |
+| `MaxConns`(기본 4) | 열린 커넥션 수. 재시작해야 바뀜 | 동시 요청 수. 행이 바뀌면 바로 적용 |
+| Return-Path / DKIM | VERP / 도메인 키 | Cloudflare가 정함. VERP와 도메인 키는 쓰지 않음 |
+| 저장되는 `MessageID` | 우리가 만든 값 | Cloudflare가 돌려준 `message_id`(꺾쇠 제거, 없으면 빈 값) |
+| 프로브 | dial + EHLO + AUTH | 없음. `StatusUntil` 이 지난 뒤의 delivery가 프로브 |
+
+Cloudflare에서 알아 둘 점:
+
+- 허용되지 않는 헤더가 하나라도 있으면 요청 전체가 거절됩니다. 그래서 값이 빈 헤더는 빼고, 대소문자만 다른 중복은 하나로 줄이며,
+  `List-Unsubscribe` 는 https/mailto가 아니면 `-Post` 와 함께 생략합니다(본문 링크는 그대로).
+- `to` 는 `Delivery.Email` 입니다. `BeforeSend` 가 `Recipient.Email` 을 바꿔도 SMTP 봉투와 똑같이 원래 수신자에게 갑니다.
+- 2xx인데 본문을 읽을 수 없으면 **보낸 것으로** 처리하고 경고를 남깁니다. 다시 보내면 중복 발송입니다.
+- 이미 시작한 요청은 종료 중에도 `SendTimeout`(기본 2분)까지 끝냅니다. 끊어도 메일은 되돌아오지 않고 결과만 잃어 재시도가 중복 발송이 됩니다.
+- 에러 문자열에는 토큰과 요청 URL이 들어가지 않고, 리다이렉트는 따라가지 않습니다.
+
+메트릭 `sendplane_sender_smtp_seconds` 는 대시보드 호환 때문에 이름을 유지하지만 **두 kind 모두**의 전송 시간입니다.
 
 ## delivery 이벤트 (§12)
 
@@ -118,13 +147,28 @@ enqueue가 실패해도 delivery 결과는 이미 커밋돼 있으므로 로그�
 규칙과 테스트가 같은 디렉터리에서 함께 움직이는 편이 낫습니다. 테넌트별 오버라이드가 필요해지면
 같은 행 구조를 YAML에서 읽어 넣으면 됩니다.
 
+### Cloudflare 응답 분류
+
+SMTP 표를 거치지 않고 `cloudflare.go` 의 `cloudflareRules` 가 정합니다. 에러 메시지, 또는 HTTP 상태가 맞을 때의 코드로 찾고,
+없으면 HTTP 상태로 정합니다. `smtp_code` 는 항상 0이고 HTTP 상태는 에러 문자열에 남습니다(`cloudflare: http 429: 10004 ...`).
+
+| 응답 | class |
+|---|---|
+| 401, 404(계정 ID 오류), 10102·10105·10203·10207, 표에 없는 403, 400의 6003(토큰 형식 오류) | `auth` |
+| 10204(발신 도메인 미설정), 10208(요금제의 수신자 제한), 10205·`suppressed_recipients`(Cloudflare 억제 목록) | `policy` |
+| 429(일일 한도 포함) | `rate_limited` |
+| 408, 409, 5xx, 네트워크 오류 | `transient` |
+| 그 밖의 4xx, `permanent_bounces` | `permanent` |
+
+10204·10208이 `auth` 가 아닌 이유: 발신 도메인이나 수신자 하나의 문제인데 `auth` 로 두면 공유 transport가 모든 테넌트에서 멈춥니다.
+
 ## 정책 (§4.1, ADR-0003)
 
 - `transient` / `rate_limited` 만 시도를 소모. 백오프는 테넌트 `RetryPolicy` + 지터 ±20%, 마지막 항목 재사용.
 - `rate_limited` 는 `RateLimitCap`(기본 5분)으로 상한 — 실제 간격 조절은 레이트리미터가 합니다.
 - `permanent` / `policy` → `failed`, 시도 미소모.
 - `auth` → **delivery는 `queued` 유지**, 시도 미소모, `AuthRetryAfter`(기본 1분) 뒤 재적격 + transport `unhealthy` 마킹.
-- 렌더 실패·헤더 인젝션·MIME 실패 → `failed`(permanent). 같은 입력이면 재시도해도 같은 결과입니다.
+- 렌더 실패·헤더 인젝션·인코딩(MIME, JSON) 실패 → `failed`(permanent). 같은 입력이면 재시도해도 같은 결과입니다.
 - 스토어 읽기 실패 등 **sender 자신의 문제**는 `queued` + 30초, 시도 미소모.
 
 ## transport 상태 (§8.3)
@@ -136,6 +180,10 @@ replica의 로컬 서킷 하나만으로는 부족합니다. 실패를 본 적 �
 - cooldown/unhealthy 를 쓸 때마다 `StatusUntil = now + TransportProbeInterval` 을 같이 씁니다. healthy 는 zero.
 - 저장된 상태가 `unhealthy` 면 로컬 서킷과 무관하게 건너뜁니다.
 - 단, `StatusUntil` 이 **이미 지났으면** 로컬 상태와 무관하게 다시 시도합니다 — 다음 delivery가 곧 프로브입니다.
+
+프로브가 없는 드라이버(Cloudflare)는 마지막 규칙이 유일한 복구 경로입니다. `probeTransports` 는 이런 transport를 건드리지 않고,
+프로브로 나간 delivery의 결과를 `recordProbeDelivery` 가 저장합니다: 또 `auth` 면 `StatusUntil` 을 새로 밀어 큐 전체가
+고장 난 API로 쏟아지지 않게 하고, 성공이면 다른 replica나 재시작 전의 자신이 쓴 `unhealthy` 도 지웁니다.
 
 `rate_limited` 는 **한 번의 응답으로 cooldown에 들어가지 않습니다.** healthy → cooldown 전환에는 최근
 `rateLimitWindow`(기본 1분) 안에 `rateLimitThreshold`(기본 3)개 이상의 `rate_limited` 인스턴트가 쌓여야

@@ -453,9 +453,12 @@ type Hop struct {
 	By string `json:"by,omitempty"`
 	// TLS reports whether the hop announced a TLS-protected protocol
 	// (ESMTPS/SMTPS) or recorded a cipher.
-	TLS bool      `json:"tls"`
-	At  time.Time `json:"at,omitempty"`
-	Raw string    `json:"-"`
+	TLS bool `json:"tls"`
+	// Protocol is the token after "with" ("ESMTPS", "SMTP"), empty when the
+	// receiver recorded none, as Cloudflare Email Routing does.
+	Protocol string    `json:"protocol,omitempty"`
+	At       time.Time `json:"at,omitempty"`
+	Raw      string    `json:"-"`
 }
 
 // ParseReceived parses one Received header value.
@@ -486,8 +489,13 @@ func ParseReceived(value string) Hop {
 				h.By = strings.TrimSuffix(fields[i+1], ".")
 			}
 		case "with":
-			if i+1 < len(fields) && isTLSProtocol(fields[i+1]) {
-				h.TLS = true
+			if i+1 < len(fields) {
+				if h.Protocol == "" {
+					h.Protocol = strings.TrimSuffix(fields[i+1], ";")
+				}
+				if isTLSProtocol(fields[i+1]) {
+					h.TLS = true
+				}
 			}
 		}
 	}

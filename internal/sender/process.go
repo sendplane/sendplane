@@ -128,6 +128,16 @@ func (s *Sender) send(ctx context.Context, t *tenantState, d store.Delivery, sec
 		}
 	}
 
+	// The driver is looked up before the message is rendered or a rate token
+	// is spent. A kind without one is not the delivery's fault: during a
+	// rolling upgrade an older replica meets rows of a newer version, and the
+	// delivery has to be left for a replica that can send it (ADR-0020).
+	drv, ok := s.drivers[transport.Kind.Normalized()]
+	if !ok {
+		return s.internalDefer(d, "transport", fmt.Errorf("sender: transport kind %q is not supported by this version", transport.Kind))
+	}
+	asProbe := s.sentAsProbe(t, drv, transport)
+
 	msg, unsub, err := s.renderMessage(ctx, t, settings, campaign, version, snd, &d, sec)
 	if err != nil {
 		// A template error can quote the value it choked on, and the error
@@ -159,8 +169,9 @@ func (s *Sender) send(ctx context.Context, t *tenantState, d store.Delivery, sec
 
 	attemptNo := d.AttemptCount + 1
 	messageID := d.ID + "@" + domainOf(msg.From)
-	raw, err := buildMessage(messageInput{
+	out, err := drv.encode(messageInput{
 		msg:             msg,
+		rcpt:            d.Email,
 		messageID:       messageID,
 		attemptNo:       attemptNo,
 		date:            started,
@@ -174,6 +185,9 @@ func (s *Sender) send(ctx context.Context, t *tenantState, d store.Delivery, sec
 		// quote a rendered header, and a subject may carry the secret.
 		return s.failResult(d, store.ErrorClassPermanent, 0, sec.redact(err.Error()), started)
 	}
+	// The Message-ID that is recorded is the one the recipient sees: ours when
+	// the wire form carries it, the provider's (below) when it assigns its own.
+	messageID = out.messageID
 
 	// Envelope sender: VERP when the sending domain has a bounce domain and
 	// the tenant has a signing key, otherwise the From address
@@ -228,7 +242,7 @@ func (s *Sender) send(ctx context.Context, t *tenantState, d store.Delivery, sec
 
 	sendStart := s.cfg.Clock()
 	var f Failure
-	conn, err := s.pool.Get(ctx, transport, password)
+	sess, err := drv.open(ctx, transport, password)
 	switch {
 	case err != nil:
 		if ctx.Err() != nil {
@@ -237,14 +251,17 @@ func (s *Sender) send(ctx context.Context, t *tenantState, d store.Delivery, sec
 		f = Classify(err)
 	case s.secretExpired(&d, sec):
 		// The password fetch or the connect took the secret past its expiry.
-		// This is the last instant before RCPT and DATA; the connection has
-		// done nothing yet and goes back to the pool.
-		s.pool.Put(conn, true)
+		// This is the last instant before RCPT and DATA (or the API request);
+		// the session has done nothing yet and is given back intact.
+		sess.release(Failure{Class: store.ErrorClassNone})
 		return s.failResult(d, store.ErrorClassPermanent, 0, store.SecretExpiredError, s.cfg.Clock())
 	default:
-		sendErr := conn.Send(returnPath, []string{d.Email}, raw, s.cfg.SendTimeout)
+		rcv, sendErr := sess.send(ctx, envelope{deliveryID: d.ID, returnPath: returnPath, rcpt: d.Email}, out.wire)
 		f = Classify(sendErr)
-		s.pool.Put(conn, Reusable(f))
+		sess.release(f)
+		if rcv.messageID != "" {
+			messageID = rcv.messageID
+		}
 	}
 	// A relay that quotes the message in its reply quotes the secret with it.
 	// Everything below sees the reply text: the circuit persists it as the
@@ -263,6 +280,8 @@ func (s *Sender) send(ctx context.Context, t *tenantState, d store.Delivery, sec
 	case store.ErrorClassNone:
 		if status, changed := s.health.success(scope, transport.ID, finished); changed {
 			s.setTransportStatus(ctx, t, transport, status, "delivery succeeded", s.statusUntil(status, finished))
+		} else if asProbe {
+			s.recordProbeDelivery(ctx, t, transport, store.TransportHealthy, "delivery succeeded", finished)
 		}
 	case store.ErrorClassRateLimited:
 		s.limiter.Penalize(transportKey, domainKey)
@@ -272,6 +291,8 @@ func (s *Sender) send(ctx context.Context, t *tenantState, d store.Delivery, sec
 	case store.ErrorClassAuth:
 		if status, changed := s.health.fail(scope, transport.ID, f.Class, finished); changed {
 			s.setTransportStatus(ctx, t, transport, status, f.Message, s.statusUntil(status, finished))
+		} else if asProbe {
+			s.recordProbeDelivery(ctx, t, transport, store.TransportUnhealthy, f.Message, finished)
 		}
 	}
 
@@ -614,8 +635,8 @@ func (s *Sender) decide(
 	return res
 }
 
-// failResult is a terminal failure that never reached SMTP (render, MIME,
-// header injection).
+// failResult is a terminal failure that never reached the transport (render,
+// encoding, header injection).
 func (s *Sender) failResult(
 	d store.Delivery, class store.ErrorClass, code int, msg string, now time.Time,
 ) store.DeliveryResult {
@@ -653,9 +674,9 @@ func (s *Sender) configResult(d store.Delivery, what string, err error) store.De
 		what+" not found: "+err.Error(), s.cfg.Clock())
 }
 
-// password decrypts and caches a transport password. Without a SecretCipher
-// the stored bytes are used as-is, which is what a host that keeps its own
-// secrets outside sendplane wants.
+// password decrypts and caches a transport's credential: the SMTP password or
+// the API token. Without a SecretCipher the stored bytes are used as-is, which
+// is what a host that keeps its own secrets outside sendplane wants.
 func (s *Sender) password(ctx context.Context, t *tenantState, tr *store.Transport) (string, error) {
 	if len(tr.Password) == 0 {
 		return "", nil

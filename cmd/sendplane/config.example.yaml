@@ -199,6 +199,18 @@ platform:
   #   per_tenant_rate_per_second: 20
   #   domain_rate_per_second:
   #     gmail.com: 50
+  # # Cloudflare Email Service REST API instead of SMTP. host, port, tls and
+  # # username do not apply and are refused. The API token needs the
+  # # "Email Sending Write" permission. Cloudflare's terms allow transactional
+  # # mail only, so restrict the platform sender bound to it with
+  # # uses: [transactional].
+  # - id: shared-cf
+  #   name: Shared Cloudflare
+  #   kind: cloudflare          # smtp (default) | cloudflare
+  #   account_id: ${SENDPLANE_CLOUDFLARE_ACCOUNT_ID}
+  #   password: ${SENDPLANE_CLOUDFLARE_API_TOKEN}
+  #   max_conns: 8              # concurrent API requests per sender replica
+  #   rate_per_second: 10
 
   domains: []
   # - id: shared

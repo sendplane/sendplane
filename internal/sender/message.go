@@ -85,10 +85,15 @@ type dkimKey struct {
 	signer   crypto.Signer
 }
 
-// messageInput is everything buildMessage needs. Everything in it has already
-// been rendered and hooked.
+// messageInput is everything a driver's encode needs. Everything in it has
+// already been rendered and hooked.
 type messageInput struct {
-	msg       *host.OutboundMessage
+	msg *host.OutboundMessage
+	// rcpt is the address the delivery goes to. It is not msg.Recipient.Email,
+	// which a BeforeSend hook may have rewritten: SMTP takes the recipient from
+	// the envelope, and a wire form without an envelope has to take it from
+	// here to reach the same mailbox.
+	rcpt      string
 	messageID string
 	attemptNo int
 	date      time.Time
@@ -104,10 +109,7 @@ type messageInput struct {
 // configured. The returned bytes are CRLF-terminated and ready for DATA.
 func buildMessage(in messageInput) ([]byte, error) {
 	m := in.msg
-	if strings.TrimSpace(m.HTML) == "" && strings.TrimSpace(m.Text) == "" {
-		return nil, ErrNoBody
-	}
-	if err := validateOutbound(m); err != nil {
+	if err := checkSendable(m); err != nil {
 		return nil, err
 	}
 
@@ -235,6 +237,15 @@ func parseDKIMKey(pemBytes []byte) (crypto.Signer, error) {
 	default:
 		return nil, fmt.Errorf("sender: dkim key block %q is not a private key", block.Type)
 	}
+}
+
+// checkSendable is what every wire form requires of a message before it is
+// encoded.
+func checkSendable(m *host.OutboundMessage) error {
+	if strings.TrimSpace(m.HTML) == "" && strings.TrimSpace(m.Text) == "" {
+		return ErrNoBody
+	}
+	return validateOutbound(m)
 }
 
 // validateOutbound is the header injection check of architecture 16. It runs

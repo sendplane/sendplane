@@ -122,13 +122,18 @@ func (o *platformProvider) build(cipher SecretCipher) {
 	for _, t := range o.cat.Transports {
 		v := Transport{
 			ID: t.ID, TenantID: SystemTenantID, Name: t.Name,
-			Host: t.Host, Port: t.Port, TLS: defaultTLS(t.TLS),
+			Kind: t.Kind.Normalized(), AccountID: t.AccountID,
+			Host: t.Host, Port: t.Port, TLS: t.TLS,
 			Username: t.Username,
 			MaxConns: t.MaxConns, RatePerSecond: t.RatePerSecond,
 			DomainRatePerSecond: maps.Clone(t.DomainRatePerSecond),
 			Shared:              true,
 			Status:              TransportHealthy,
 			CreatedAt:           at, UpdatedAt: at,
+		}
+		// A provider API has no TLS mode to default: it is HTTPS only.
+		if v.Kind == TransportSMTP {
+			v.TLS = defaultTLS(v.TLS)
 		}
 		v.Password = enc("transport "+t.ID, t.Password, TransportPasswordContext(&v))
 		o.transports = append(o.transports, v)
@@ -524,6 +529,7 @@ func (r *platformTransports) List(ctx context.Context, p Page) (Result[Transport
 // deploy can do.
 func sameTransportConfig(v, t *Transport) bool {
 	return v.Name == t.Name && v.Host == t.Host && v.Port == t.Port &&
+		v.Kind == t.Kind && v.AccountID == t.AccountID &&
 		v.TLS == t.TLS && v.Username == t.Username &&
 		string(v.Password) == string(t.Password) &&
 		v.MaxConns == t.MaxConns && v.RatePerSecond == t.RatePerSecond &&

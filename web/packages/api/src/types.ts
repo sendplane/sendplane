@@ -19,6 +19,7 @@ export type BounceSource = S['BounceSource']
 export type OutboxStatus = S['OutboxStatus']
 export type ContentMode = S['ContentMode']
 export type TLSMode = S['TLSMode']
+export type TransportKind = S['TransportKind']
 export type UnsubscribeMode = S['UnsubscribeMode']
 export type SuppressionReason = S['SuppressionReason']
 

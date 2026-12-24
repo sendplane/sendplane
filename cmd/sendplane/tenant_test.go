@@ -142,6 +142,11 @@ platform:
       password: relay-secret
       rate_per_second: 100
       per_tenant_rate_per_second: 10
+    - id: shared-cf
+      name: shared api
+      kind: Cloudflare
+      account_id: 0123456789abcdef0123456789abcdef
+      password: cf-token
   domains:
     - id: mail
       domain: mail.example.com
@@ -162,7 +167,7 @@ platform:
 		t.Fatalf("LoadConfig: %v", err)
 	}
 	cat := cfg.Platform.ToHost()
-	if len(cat.Transports) != 1 || len(cat.Domains) != 1 || len(cat.Senders) != 1 {
+	if len(cat.Transports) != 2 || len(cat.Domains) != 1 || len(cat.Senders) != 1 {
 		t.Fatalf("catalog = %+v, want one of each", cat)
 	}
 	if cat.TrackingDomain != "t.example.com" {
@@ -171,6 +176,10 @@ platform:
 	if cat.Transports[0].Password != "relay-secret" ||
 		cat.Transports[0].PerTenantRatePerSecond != 10 {
 		t.Fatalf("transport = %+v", cat.Transports[0])
+	}
+	if cf := cat.Transports[1]; cf.Kind != store.TransportCloudflare ||
+		cf.AccountID != "0123456789abcdef0123456789abcdef" || cf.Password != "cf-token" {
+		t.Fatalf("cloudflare transport = %+v", cf)
 	}
 
 	norm := cat.Normalize()

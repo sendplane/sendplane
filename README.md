@@ -6,6 +6,7 @@ sendplane은 listmonk/Keila 계열의 임베더블 메일 발송 엔진입니다
 - 설계 문서: [docs/architecture.md](docs/architecture.md)
 - 결정 기록(ADR): [docs/adr/README.md](docs/adr/README.md)
 - 구현 로드맵: [docs/roadmap.md](docs/roadmap.md)
+- Cloudflare로 보내고 받기: [docs/cloudflare.md](docs/cloudflare.md)
 - 기여 가이드: [docs/CONTRIBUTING.md](docs/CONTRIBUTING.md)
 
 ## 기능

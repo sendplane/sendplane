@@ -1143,6 +1143,7 @@ func Observe(ev Evidence, now time.Time) Observation {
 	if hop, ok := FirstExternalHop(h); ok {
 		obs.ObservedIP = hop.IP
 		obs.TLS = hop.TLS
+		obs.TLSUnknown = !hop.TLS && hop.Protocol == ""
 		obs.PTR = hop.RDNS
 	}
 	obs.Latency, _ = Latency(h, ev.ReceivedAt)

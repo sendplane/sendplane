@@ -35,10 +35,10 @@ flags:
 
 // runSecrets dispatches `sendplane secrets <subcommand>`.
 func runSecrets(args []string, stdout io.Writer) error {
-	if len(args) == 0 || args[0] != "rewrap" {
-		return errors.New("usage: sendplane secrets rewrap [--dry-run] [--config <file>]")
+	if len(args) > 0 && args[0] == "rewrap" {
+		return runRewrap(args[1:], stdout)
 	}
-	return runRewrap(args[1:], stdout)
+	return errors.New("usage: sendplane secrets rewrap [--dry-run] [--config <file>]")
 }
 
 func runRewrap(args []string, stdout io.Writer) error {

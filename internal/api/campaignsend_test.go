@@ -136,7 +136,7 @@ func (e *env) seedSenderFor(addr string) Sender {
 		e.t.Fatalf("port %q: %v", port, err)
 	}
 	tr := decodeInto[Transport](e.t, e.do(http.MethodPost, "/api/v1/transports", TransportInput{
-		Name: "chaos", Host: host, Port: int32(p), Tls: ptr(TLSMode(store.TLSNone)),
+		Name: "chaos", Host: ptr(host), Port: ptr(int32(p)), Tls: ptr(TLSMode(store.TLSNone)),
 	}), http.StatusCreated)
 	return decodeInto[Sender](e.t, e.do(http.MethodPost, "/api/v1/senders", SenderInput{
 		Name: "marketing", FromEmail: "news@example.com", FromName: ptr("Example"),
