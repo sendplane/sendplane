@@ -21,7 +21,7 @@ var transportSpec = spec[store.Transport]{
 	cols: []string{
 		"name", "host", "port", "tls", "username", "password", "max_conns",
 		"rate_per_second", "domain_rate_per_second", "shared", "status",
-		"status_reason", "status_changed_at", "status_until",
+		"status_reason", "status_changed_at", "status_until", "kind", "account_id",
 	},
 	args: func(v *store.Transport) ([]any, error) {
 		rates, err := jsonIn(v.DomainRatePerSecond)
@@ -32,21 +32,24 @@ var transportSpec = spec[store.Transport]{
 			v.Name, v.Host, v.Port, string(v.TLS), v.Username, v.Password,
 			v.MaxConns, v.RatePerSecond, rates, v.Shared, i16(v.Status),
 			v.StatusReason, tsIn(v.StatusChangedAt), tsIn(v.StatusUntil),
+			string(v.Kind), v.AccountID,
 		}, nil
 	},
 	scan: func(r rowScanner) (*store.Transport, error) {
 		var v store.Transport
-		var tls string
+		var tls, kind string
 		var rates []byte
 		var status int16
 		var changed, until *time.Time
 		if err := r.Scan(&v.ID, &v.TenantID, &v.Name, &v.Host, &v.Port, &tls,
 			&v.Username, &v.Password, &v.MaxConns, &v.RatePerSecond, &rates,
 			&v.Shared, &status, &v.StatusReason, &changed, &until,
+			&kind, &v.AccountID,
 			&v.CreatedAt, &v.UpdatedAt, &v.Version); err != nil {
 			return nil, err
 		}
 		v.TLS = store.TLSMode(tls)
+		v.Kind = store.TransportKind(kind)
 		v.Status = enumOut[store.TransportStatus](status)
 		v.StatusChangedAt = tsOut(changed)
 		v.StatusUntil = tsOut(until)

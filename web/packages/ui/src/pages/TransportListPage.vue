@@ -14,6 +14,7 @@ import { useConfirm } from '../composables/useConfirm.js'
 import { useCursorList } from '../composables/useCursorList.js'
 import { useSendplane } from '../context.js'
 import { formatDateTime, formatNumber } from '../lib/format.js'
+import { transportEndpoint } from '../lib/transport.js'
 
 const { client, t, locale, navigate } = useSendplane()
 const toast = useApiToast()
@@ -25,7 +26,7 @@ const list = useCursorList<Transport>((params, signal) =>
 
 const columns = computed<TableColumn[]>(() => [
   { key: 'name', label: t('common.name'), width: 'minmax(160px, 2fr)' },
-  { key: 'endpoint', label: t('transport.host'), width: 'minmax(160px, 2fr)', mono: true },
+  { key: 'endpoint', label: t('transport.endpoint'), width: 'minmax(160px, 2fr)', mono: true },
   { key: 'status', label: t('transport.health'), width: '130px' },
   {
     key: 'rate',
@@ -91,7 +92,7 @@ async function remove(transport: Transport) {
         <SpSharedBadge v-if="(row as Transport).shared" class="sp-row__badge" />
       </template>
       <template #[`cell-endpoint`]="{ row }">
-        {{ (row as Transport).host }}:{{ (row as Transport).port }}
+        {{ transportEndpoint(row as Transport) }}
       </template>
       <template #[`cell-status`]="{ row }">
         <SpStatusBadge

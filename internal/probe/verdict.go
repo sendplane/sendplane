@@ -40,8 +40,11 @@ type Observation struct {
 	DMARCPolicy  string
 	MailFrom     string
 
-	Folder     string
-	TLS        bool
+	Folder string
+	TLS    bool
+	// TLSUnknown is true when the hop recorded neither a protocol nor a cipher,
+	// so TLS being false says nothing.
+	TLSUnknown bool
 	ObservedIP net.IP
 	PTR        string
 	// PTRChecked is false when no DNS layer ran, which keeps a missing PTR
@@ -60,6 +63,10 @@ type Observation struct {
 //
 // The reason is the first thing that was wrong, worst first, because that is
 // what an operator acts on. The rest stays on the ProbeRun.
+//
+// TLSUnknown is neutral for the same reason as FolderUnknown below: Cloudflare
+// Email Routing writes no protocol into Received, and every probe it receives
+// would otherwise be yellow forever.
 //
 // FolderUnknown is neutral, not a downgrade: an inbound webhook cannot see the
 // folder (ADR-0016), and "we could not look" is not evidence of a spam
@@ -103,7 +110,7 @@ func Verdict(o Observation) (store.HealthStatus, string) {
 	if o.DMARCPolicy == "none" {
 		return store.HealthYellow, "DMARC 정책이 p=none입니다"
 	}
-	if !o.TLS {
+	if !o.TLS && !o.TLSUnknown {
 		return store.HealthYellow, "TLS 없이 전달되었습니다"
 	}
 	if o.PTRChecked && !o.PTRMatch {
@@ -112,8 +119,13 @@ func Verdict(o Observation) (store.HealthStatus, string) {
 	if o.Folder == FolderOther {
 		return store.HealthYellow, "받은편지함이 아닌 폴더로 분류되었습니다"
 	}
-	if o.Folder == FolderInbox {
+	switch {
+	case o.Folder == FolderInbox && o.TLSUnknown:
+		return store.HealthGreen, "spf/dkim/dmarc pass, 받은편지함 (TLS 여부는 확인할 수 없음)"
+	case o.Folder == FolderInbox:
 		return store.HealthGreen, "spf/dkim/dmarc pass, 받은편지함, TLS"
+	case o.TLSUnknown:
+		return store.HealthGreen, "spf/dkim/dmarc pass (TLS 여부와 도착 폴더는 확인할 수 없음)"
 	}
 	return store.HealthGreen, "spf/dkim/dmarc pass, TLS (도착 폴더는 확인할 수 없음)"
 }

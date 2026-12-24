@@ -230,7 +230,7 @@ type SenderConfig struct {
 
 ```
 Tenant (설정만: 재시도 정책, 보존기간, suppression on/off, unsubscribe URL 템플릿, 기본 locale)
- ├─ Transport        SMTP 계정 (host/port/tls/auth, max_conns, rate, per-domain limit, 상태)
+ ├─ Transport        발송 계정 (kind=smtp: host/port/tls/auth, kind=cloudflare: account_id/API 토큰; max_conns, rate, per-domain limit, 상태)
  ├─ Sender           From 아이덴티티 (name, email, reply_to, transport_id, domain_id)
  ├─ SendingDomain    DKIM selector/key(선택), return-path 도메인, 기대 SPF, 아웃바운드 IP, 헬스 이력
  ├─ BounceMailbox    IMAP/POP3 설정
@@ -589,7 +589,8 @@ for each tenant (round-robin, per-tenant concurrency cap):
 
 - **at-least-once** 의미론입니다. `Complete` 커밋 전에 프로세스가 죽으면 같은 메일이 한 번 더 갈 수 있습니다. 이를 줄이기 위해 SMTP 250 직후 개별 `MarkSent`를 먼저(빠른 경로) 기록하고 attempt 상세는 배치로 남기는 2단계를 옵션으로 둡니다. 정확히 한 번은 SMTP에서 불가능하므로 목표로 하지 않습니다.
 - 파싱 캐시 키 `(version_id, locale)`, LRU. 1M 캠페인이라도 locale 수만큼만 파싱.
-- MIME 조립: `wneessen/go-mail`의 메시지 빌더 + 자체 SMTP 클라이언트 풀(go-mail의 smtp 패키지). DKIM 서명은 `emersion/go-msgauth/dkim`로 sender에서 선택 수행(릴레이가 서명하면 끔).
+- 메일을 넘기는 방식은 `Transport.Kind` 별 **드라이버**가 맡습니다(ADR-0020). `smtp` 는 MIME + 커넥션 풀, `cloudflare` 는 Cloudflare Email Service REST API입니다. 재시도 정책, 속도 제한, 서킷은 드라이버와 무관하게 공통입니다. Cloudflare 경로는 `Return-Path`·`Message-ID`·DKIM을 Cloudflare가 정하므로 VERP와 접수 후 바운스 상관관계(§10)가 없습니다. 사용법은 [cloudflare.md](cloudflare.md).
+- MIME 조립(`smtp`): `wneessen/go-mail`의 메시지 빌더 + 자체 SMTP 클라이언트 풀(go-mail의 smtp 패키지). DKIM 서명은 `emersion/go-msgauth/dkim`로 sender에서 선택 수행(릴레이가 서명하면 끔).
 
 ### 8.2 속도 제한
 
@@ -697,7 +698,7 @@ IP는 기본 저장하지 않고(테넌트 설정으로 해시 저장), UA는 �
 - raw 보존은 `TenantSettings.BounceRetainRaw`(기본 off). 단 상관관계가 잡힌 delivery가 sensitive(ADR-0019)면
   설정과 무관하게 raw를 저장하지 않습니다 — DSN은 흔히 원본 본문을 붙여 오고, 그 본문에 비밀이 평문으로 있습니다.
   상관관계에 실패한 DSN은 sensitive인지 알 수 없어 설정을 따릅니다. suppression 보존기간은 `SuppressionRepo.DeleteBefore`로 control의 retention 루프가 정리합니다.
-- 프로바이더 webhook(SES/SendGrid 등)은 같은 `BounceEvent` 경로로 들어오는 어댑터로 후순위 추가.
+- 프로바이더 webhook(SES/SendGrid 등)은 같은 `BounceEvent` 경로로 들어오는 어댑터로 후순위 추가. `kind=cloudflare` transport의 접수 후 바운스도 여기에 해당하며, 그 전까지는 기록되지 않습니다(ADR-0020).
 
 **suppression에 대한 결정**: "email DB 없음" 원칙과 약간 긴장 관계에 있지만, hard bounce/complaint 주소로의 재발송은 도메인 평판을 직접 해치므로 **테넌트 설정으로 켜고 끌 수 있는 내장 suppression(기본 on)**을 둡니다. 호스트가 자체 관리하려면 끄고 `BeforeSend` 훅(또는 API 호출 전 필터링)을 쓰면 됩니다. 저장 항목은 `email_norm, reason, source_delivery_id, created_at, expires_at`뿐이며 보존기간이 있습니다(ADR-0008).
 
@@ -777,6 +778,7 @@ for sender in tenant.senders (주기 기본 6h, transport/domain 변경 시, 수
 ### 11.4 판정과 UI
 
 - green(전부 pass, inbox, TLS) / yellow(dmarc p=none, spam 폴더, PTR 불일치, TLS 없음) / red(미수신, spf/dkim/dmarc fail).
+- **관측하지 못한 것은 판정에 쓰지 않습니다.** 웹훅은 도착 폴더를 모르고, Cloudflare Email Routing의 `Received` 에는 프로토콜(`with ...`)이 없어 TLS 여부를 모릅니다. 둘 다 yellow 사유가 아니며, 판정 문구에 "확인할 수 없음"으로 남깁니다.
 - 캠페인 start 시 Sender가 red면 경고(차단 여부는 테넌트 정책).
 - ProbeRun 이력으로 "언제부터 깨졌는지" 추적. 원본 헤더는 진단용 보관(보존기간 적용).
 - **메일박스를 못 열었으면 판정하지 않습니다.** 프로브 메일박스 접속이 실패한 채로 타임아웃이 지난 run은

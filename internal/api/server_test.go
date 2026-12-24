@@ -177,7 +177,7 @@ func TestSecretsAreNeverEchoed(t *testing.T) {
 	const password = "hunter2-do-not-leak"
 
 	created := decodeInto[Transport](t, e.do(http.MethodPost, "/api/v1/transports", TransportInput{
-		Name: "relay", Host: "smtp.example.com", Port: 587,
+		Name: "relay", Host: ptr("smtp.example.com"), Port: ptr(int32(587)),
 		Username: ptr("mailer"), Password: ptr(password),
 	}), http.StatusCreated)
 	if created.HasPassword == nil || !*created.HasPassword {
@@ -208,7 +208,7 @@ func TestSecretsAreNeverEchoed(t *testing.T) {
 	// a GET body through a PUT must not wipe it.
 	updated := decodeInto[Transport](t, e.do(http.MethodPut,
 		"/api/v1/transports/"+created.Id, TransportUpdate{
-			Name: "relay-2", Host: "smtp.example.com", Port: 587,
+			Name: "relay-2", Host: ptr("smtp.example.com"), Port: ptr(int32(587)),
 			Username: ptr("mailer"), Version: *created.Version,
 		}), http.StatusOK)
 	if updated.HasPassword == nil || !*updated.HasPassword {
@@ -403,7 +403,7 @@ func TestPaginationClampsLimit(t *testing.T) {
 	e := newEnv(t)
 	for i := 0; i < 3; i++ {
 		e.do(http.MethodPost, "/api/v1/transports", TransportInput{
-			Name: "relay", Host: "smtp.example.com", Port: 587,
+			Name: "relay", Host: ptr("smtp.example.com"), Port: ptr(int32(587)),
 		})
 	}
 	page := decodeInto[TransportList](t, e.do(http.MethodGet, "/api/v1/transports?limit=2", nil), http.StatusOK)

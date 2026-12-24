@@ -1,13 +1,14 @@
-// Package sender is the claim → render → SMTP loop of architecture 8.
+// Package sender is the claim, render, send loop of architecture 8.
 //
 // One Sender is one replica. It polls the delivery queue per tenant and lane
 // (ADR-0002), renders each delivery for its recipient (internal/render),
 // applies the tracking and unsubscribe transforms of architecture 9.2, builds
-// the MIME message of architecture 10, and hands it to a pooled SMTP
-// connection. SMTP results are normalized into the five error classes of
+// the message of architecture 10, and hands it over with the driver of the
+// transport's kind (ADR-0020): MIME on a pooled SMTP connection, or a request
+// to a provider's API. Results are normalized into the five error classes of
 // architecture 4.2 and committed in batches, with an immediate MarkSent right
-// after 250 so that a crash before the batch commits costs a duplicate at
-// most, never a lost send.
+// after the message was accepted so that a crash before the batch commits
+// costs a duplicate at most, never a lost send.
 //
 // The package does not import the root sendplane package: the root package is
 // what calls Run. The types the host injects (Hooks, OutboundMessage,
@@ -105,6 +106,12 @@ type Config struct {
 	Clock    func() time.Time
 	// Rand is the jitter source; nil uses math/rand/v2.
 	Rand func() float64
+
+	// cloudflareBaseURL points the Cloudflare driver at a test server. It is
+	// for this package's tests only and unexported on purpose: every request
+	// carries a transport's API token, so a base URL that a host or a tenant
+	// could set would be a way to collect tokens.
+	cloudflareBaseURL string
 }
 
 // Default configuration values (architecture 8).
@@ -187,9 +194,12 @@ type Sender struct {
 	cfg      Config
 	provider store.Provider
 	pool     *Pool
-	limiter  *Limiter
-	signer   tracking.Signer
-	health   *healthTracker
+	// drivers holds one driver per transport kind this version can send
+	// with. It is fixed after New.
+	drivers map[store.TransportKind]driver
+	limiter *Limiter
+	signer  tracking.Signer
+	health  *healthTracker
 	// platform is the lazily built system-tenant view the shared transports
 	// and domains are read through (platform.go).
 	platform platformSource
@@ -259,6 +269,11 @@ func New(p store.Provider, cfg Config) (*Sender, error) {
 		Now:            cfg.Clock,
 		Metrics:        cfg.Metrics,
 	})
+	s.drivers = map[store.TransportKind]driver{
+		store.TransportSMTP: &smtpDriver{pool: s.pool, sendTimeout: cfg.SendTimeout},
+		store.TransportCloudflare: newCloudflareDriver(
+			cfg.cloudflareBaseURL, cfg.SendTimeout, cfg.Logger),
+	}
 	s.workers.Store(1)
 	s.limiter = NewLimiter(func() int { return int(s.workers.Load()) }, cfg.Clock)
 
@@ -307,7 +322,9 @@ func (s *Sender) Run(ctx context.Context) error {
 			t.batcher.close()
 		}
 	}
-	s.pool.Close()
+	for _, drv := range s.drivers {
+		drv.close()
+	}
 	return err
 }
 
@@ -623,7 +640,10 @@ func (s *Sender) heartbeat(ctx context.Context) {
 }
 
 // probeTransports re-tests the transports that were marked unhealthy
-// (architecture 8.3). A probe is a real connection: dial, EHLO, AUTH.
+// (architecture 8.3). For SMTP a probe is a real connection: dial, EHLO, AUTH.
+// A transport whose driver has no probe is left as it is: an untested
+// transport must not be called recovered. The next delivery after StatusUntil
+// tests it instead (transportUsable, recordProbeDelivery).
 func (s *Sender) probeTransports(ctx context.Context) {
 	now := s.cfg.Clock()
 	for _, p := range s.health.due(now) {
@@ -635,22 +655,25 @@ func (s *Sender) probeTransports(ctx context.Context) {
 		if err != nil {
 			continue
 		}
+		pr, ok := s.drivers[tr.Kind.Normalized()].(prober)
+		if !ok {
+			s.health.allowDelivery(p.tenantID, p.transportID, now)
+			continue
+		}
 		password, err := s.password(ctx, t, tr)
 		if err != nil {
 			continue
 		}
-		conn, err := s.pool.Get(ctx, tr, password)
-		if err != nil {
+		if err := pr.probe(ctx, tr, password); err != nil {
 			s.cfg.Logger.Info("sendplane: transport probe failed",
 				"tenant", t.id, "transport", tr.ID, "err", err)
 			continue
 		}
-		s.pool.Put(conn, true)
 		s.health.recover(ctx, t, tr, s)
 	}
 }
 
-// Pool exposes the connection pool, for tests and for a future admin route.
+// Pool exposes the SMTP connection pool, for tests and for a future admin route.
 func (s *Sender) Pool() *Pool { return s.pool }
 
 // Limiter exposes the rate limiter, for tests and metrics.

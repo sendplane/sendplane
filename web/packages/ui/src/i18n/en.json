@@ -360,7 +360,20 @@
     "domainRatesHint": "One `domain=rate` per line, e.g. gmail.com=5",
     "statusReason": "Reason",
     "statusChangedAt": "Changed",
-    "health": "Circuit state"
+    "health": "Circuit state",
+    "endpoint": "Endpoint",
+    "kind": "Type",
+    "kinds": {
+      "smtp": "SMTP",
+      "cloudflare": "Cloudflare Email Service"
+    },
+    "accountId": "Account ID",
+    "accountIdHint": "32 hex characters, shown in the Cloudflare dashboard.",
+    "apiToken": "API token",
+    "apiTokenSet": "A token is stored; leave empty to keep it.",
+    "apiTokenHint": "The token needs the Email Sending Write permission.",
+    "concurrentRequests": "Concurrent requests",
+    "cloudflareNote": "Cloudflare only permits transactional mail through this service, not campaigns or marketing mail."
   },
   "sender": {
     "title": "Senders",

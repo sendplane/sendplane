@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import type { TLSMode, Transport } from '@sendplane/api'
+import type { TLSMode, Transport, TransportKind } from '@sendplane/api'
 import { computed, ref, watch } from 'vue'
 
 import SpButton from '../components/SpButton.vue'
@@ -24,6 +24,8 @@ const toast = useApiToast()
 
 const draft = ref({
   name: '',
+  kind: 'smtp' as TransportKind,
+  account_id: '',
   host: '',
   port: 587,
   tls: 'starttls' as TLSMode,
@@ -52,8 +54,10 @@ watch(loaded.data, (transport) => {
   current.value = transport
   draft.value = {
     name: transport.name,
-    host: transport.host,
-    port: transport.port,
+    kind: transport.kind,
+    account_id: transport.account_id ?? '',
+    host: transport.host ?? '',
+    port: transport.port ?? 587,
     tls: transport.tls ?? 'starttls',
     username: transport.username ?? '',
     // Never round-trips: the spec marks it writeOnly and answers with `has_password`.
@@ -75,14 +79,47 @@ const tlsOptions = computed(() =>
   (['none', 'starttls', 'tls'] as const).map((mode) => ({ value: mode, label: mode })),
 )
 
-function body() {
-  const rates = parseKeyValueLines(domainRates.value)
+const isCloudflare = computed(() => draft.value.kind === 'cloudflare')
+
+const kindOptions = computed(() =>
+  (['smtp', 'cloudflare'] as const).map((kind) => ({
+    value: kind,
+    label: t(`transport.kinds.${kind}`),
+  })),
+)
+
+/** A credential typed for one kind must never be submitted as the other's. */
+function setKind(kind: string) {
+  draft.value.kind = kind as TransportKind
+  draft.value.password = ''
+}
+
+const canSave = computed(() => {
+  if (!draft.value.name) return false
+  if (!isCloudflare.value) return Boolean(draft.value.host)
+  // On update an omitted token keeps the stored one.
+  return Boolean(draft.value.account_id && (props.transportId || draft.value.password))
+})
+
+/** Only the selected kind's fields: the API answers 422 to the other kind's. */
+function connectionFields() {
+  // `smtp` is the API's default kind, so only `cloudflare` has to name itself.
+  if (isCloudflare.value) {
+    return { kind: 'cloudflare' as const, account_id: draft.value.account_id }
+  }
   return {
-    name: draft.value.name,
     host: draft.value.host,
     port: Number(draft.value.port),
     tls: draft.value.tls,
     username: draft.value.username,
+  }
+}
+
+function body() {
+  const rates = parseKeyValueLines(domainRates.value)
+  return {
+    name: draft.value.name,
+    ...connectionFields(),
     max_conns: Number(draft.value.max_conns),
     rate_per_second: Number(draft.value.rate_per_second),
     ...(Object.keys(rates).length ? { domain_rate_per_second: rates } : {}),
@@ -134,7 +171,7 @@ async function save() {
           v-if="!shared"
           variant="primary"
           :loading="saving"
-          :disabled="!draft.name || !draft.host"
+          :disabled="!canSave"
           @click="save"
         >
           {{ t('common.save') }}
@@ -153,13 +190,21 @@ async function save() {
       <dl class="sp-detail-list">
         <dt>{{ t('common.name') }}</dt>
         <dd>{{ current?.name }}</dd>
-        <dt>{{ t('transport.host') }}</dt>
-        <dd class="sp-mono">{{ current?.host }}:{{ current?.port }}</dd>
-        <dt>{{ t('transport.tls') }}</dt>
-        <dd>{{ current?.tls ?? '—' }}</dd>
-        <dt>{{ t('transport.username') }}</dt>
-        <dd class="sp-mono">{{ current?.username || '—' }}</dd>
-        <dt>{{ t('transport.maxConns') }}</dt>
+        <dt>{{ t('transport.kind') }}</dt>
+        <dd>{{ t(`transport.kinds.${draft.kind}`) }}</dd>
+        <template v-if="isCloudflare">
+          <dt>{{ t('transport.accountId') }}</dt>
+          <dd class="sp-mono">{{ current?.account_id || '—' }}</dd>
+        </template>
+        <template v-else>
+          <dt>{{ t('transport.host') }}</dt>
+          <dd class="sp-mono">{{ current?.host }}:{{ current?.port }}</dd>
+          <dt>{{ t('transport.tls') }}</dt>
+          <dd>{{ current?.tls ?? '—' }}</dd>
+          <dt>{{ t('transport.username') }}</dt>
+          <dd class="sp-mono">{{ current?.username || '—' }}</dd>
+        </template>
+        <dt>{{ t(isCloudflare ? 'transport.concurrentRequests' : 'transport.maxConns') }}</dt>
         <dd>{{ current?.max_conns ?? '—' }}</dd>
         <dt>{{ t('transport.ratePerSecond') }}</dt>
         <dd>{{ current?.rate_per_second ?? '—' }}</dd>
@@ -167,36 +212,80 @@ async function save() {
     </SpCard>
 
     <SpCard v-else class="sp-page__block">
+      <p v-if="isCloudflare" class="sp-note">{{ t('transport.cloudflareNote') }}</p>
       <form class="sp-form-grid" @submit.prevent="save">
+        <SpField v-slot="{ id }" :label="t('transport.kind')">
+          <SpSelect
+            :id="id"
+            :model-value="draft.kind"
+            :options="kindOptions"
+            :disabled="Boolean(transportId)"
+            @update:model-value="setKind"
+          />
+        </SpField>
         <SpField v-slot="{ id }" :label="t('common.name')" required>
           <SpInput :id="id" v-model="draft.name" />
         </SpField>
-        <SpField v-slot="{ id }" :label="t('transport.host')" required>
-          <SpInput :id="id" v-model="draft.host" />
-        </SpField>
-        <SpField v-slot="{ id }" :label="t('transport.port')" required>
-          <SpInput :id="id" v-model="draft.port" type="number" :min="1" :max="65535" />
-        </SpField>
-        <SpField v-slot="{ id }" :label="t('transport.tls')">
-          <SpSelect :id="id" v-model="draft.tls" :options="tlsOptions" />
-        </SpField>
-        <SpField v-slot="{ id }" :label="t('transport.username')">
-          <SpInput :id="id" v-model="draft.username" autocomplete="off" />
-        </SpField>
+        <template v-if="isCloudflare">
+          <SpField
+            v-slot="{ id, describedBy }"
+            :label="t('transport.accountId')"
+            :hint="t('transport.accountIdHint')"
+            required
+          >
+            <SpInput
+              :id="id"
+              v-model="draft.account_id"
+              autocomplete="off"
+              :described-by="describedBy"
+            />
+          </SpField>
+          <SpField
+            v-slot="{ id, describedBy }"
+            :label="t('transport.apiToken')"
+            :hint="current?.has_password ? t('transport.apiTokenSet') : t('transport.apiTokenHint')"
+            :required="!transportId"
+          >
+            <SpInput
+              :id="id"
+              v-model="draft.password"
+              type="password"
+              autocomplete="new-password"
+              :described-by="describedBy"
+            />
+          </SpField>
+        </template>
+        <template v-else>
+          <SpField v-slot="{ id }" :label="t('transport.host')" required>
+            <SpInput :id="id" v-model="draft.host" />
+          </SpField>
+          <SpField v-slot="{ id }" :label="t('transport.port')" required>
+            <SpInput :id="id" v-model="draft.port" type="number" :min="1" :max="65535" />
+          </SpField>
+          <SpField v-slot="{ id }" :label="t('transport.tls')">
+            <SpSelect :id="id" v-model="draft.tls" :options="tlsOptions" />
+          </SpField>
+          <SpField v-slot="{ id }" :label="t('transport.username')">
+            <SpInput :id="id" v-model="draft.username" autocomplete="off" />
+          </SpField>
+          <SpField
+            v-slot="{ id, describedBy }"
+            :label="t('transport.password')"
+            :hint="current?.has_password ? t('transport.passwordSet') : undefined"
+          >
+            <SpInput
+              :id="id"
+              v-model="draft.password"
+              type="password"
+              autocomplete="new-password"
+              :described-by="describedBy"
+            />
+          </SpField>
+        </template>
         <SpField
-          v-slot="{ id, describedBy }"
-          :label="t('transport.password')"
-          :hint="current?.has_password ? t('transport.passwordSet') : undefined"
+          v-slot="{ id }"
+          :label="t(isCloudflare ? 'transport.concurrentRequests' : 'transport.maxConns')"
         >
-          <SpInput
-            :id="id"
-            v-model="draft.password"
-            type="password"
-            autocomplete="new-password"
-            :described-by="describedBy"
-          />
-        </SpField>
-        <SpField v-slot="{ id }" :label="t('transport.maxConns')">
           <SpInput :id="id" v-model="draft.max_conns" type="number" :min="1" />
         </SpField>
         <SpField

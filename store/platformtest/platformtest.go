@@ -22,6 +22,7 @@ package platformtest
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 	"time"
 
@@ -40,6 +41,9 @@ const (
 	bounceBoxID = "sys:bounce-a"
 
 	transportPassword = "relay-secret"
+	cfTransportID     = "sys:shared-cf"
+	cfAccountID       = "0123456789abcdef0123456789abcdef"
+	cfToken           = "cf-token"
 	dkimKey           = "-----BEGIN PRIVATE KEY-----\nnot-a-key\n-----END PRIVATE KEY-----"
 )
 
@@ -51,6 +55,10 @@ func catalog() store.PlatformCatalog {
 			Username: "relay-user", Password: transportPassword,
 			MaxConns: 4, RatePerSecond: 50, PerTenantRatePerSecond: 5,
 			DomainRatePerSecond: map[string]float64{"gmail.com": 10},
+		}, {
+			ID: "shared-cf", Name: "Shared API",
+			Kind: store.TransportCloudflare, AccountID: cfAccountID,
+			Password: cfToken,
 		}},
 		Domains: []store.PlatformDomain{{
 			ID: "shared-dom", Domain: "mail.example.com",
@@ -395,6 +403,8 @@ func testShadowRows(t *testing.T, inner, p store.Provider) {
 	eq(t, "shadow reason", shadow.StatusReason, "auth failed")
 	// Not one configuration column.
 	eq(t, "shadow name", shadow.Name, "")
+	eq(t, "shadow kind", shadow.Kind, store.TransportKind(""))
+	eq(t, "shadow account id", shadow.AccountID, "")
 	eq(t, "shadow host", shadow.Host, "")
 	eq(t, "shadow port", shadow.Port, 0)
 	eq(t, "shadow tls", shadow.TLS, store.TLSMode(""))
@@ -418,6 +428,29 @@ func testShadowRows(t *testing.T, inner, p store.Provider) {
 	merged, err = system.Transports().Get(ctx, transportID)
 	must(t, "Get after second Update", err)
 	eq(t, "merged reason again", merged.StatusReason, "still failing")
+
+	// An API transport has configuration of its own that must stay out of the
+	// shadow row just as a host does.
+	cf, err := system.Transports().Get(ctx, cfTransportID)
+	must(t, "Get API transport", err)
+	eq(t, "api kind", cf.Kind, store.TransportCloudflare)
+	eq(t, "api account id", cf.AccountID, cfAccountID)
+	eq(t, "api tls", cf.TLS, store.TLSMode(""))
+	cf.Status = store.TransportUnhealthy
+	cf.StatusChangedAt = at
+	must(t, "Update API transport state", system.Transports().Update(ctx, cf))
+	cfShadow, err := raw.Transports().Get(ctx, cfTransportID)
+	must(t, "raw Get API transport shadow", err)
+	eq(t, "api shadow kind", cfShadow.Kind, store.TransportKind(""))
+	eq(t, "api shadow account id", cfShadow.AccountID, "")
+	eq(t, "api shadow password", len(cfShadow.Password), 0)
+	cf, err = system.Transports().Get(ctx, cfTransportID)
+	must(t, "Get merged API transport", err)
+	eq(t, "api merged kind", cf.Kind, store.TransportCloudflare)
+	eq(t, "api merged account id", cf.AccountID, cfAccountID)
+	eq(t, "api merged password", string(cf.Password), cfToken)
+	cf.AccountID = strings.Repeat("f", 32)
+	mustBe(t, "Update with a changed account", system.Transports().Update(ctx, cf), store.ErrReadOnly)
 
 	// --- sender health ---
 	snd, err := system.Senders().Get(ctx, senderID)

@@ -3321,31 +3321,37 @@ export interface components {
             signing_keys?: components["schemas"]["SigningKeyInfo"][];
         };
         /**
-         * @description An SMTP account, its rate limits and its circuit state.
+         * @description An account mail is handed over to, its rate limits and its circuit
+         *     state. `kind` decides which connection fields are present: `host`,
+         *     `port`, `tls` and `username` for `smtp`, `account_id` for `cloudflare`.
          *
          *     A `shared` transport is the operator's, resolved from configuration
          *     and listed only for the system tenant: an ordinary tenant never sees
          *     the relay behind the shared sender it is allowed to use (ADR-0017).
          */
         Transport: {
+            /** @description Provider account ID. `cloudflare` only. */
+            account_id?: string;
             /** Format: date-time */
             readonly created_at?: string;
             /** @description Per recipient-domain rate caps, keyed by domain (`gmail.com`). */
             domain_rate_per_second?: {
                 [key: string]: number;
             };
-            /** @description Whether a password is stored. The password itself is never returned. */
+            /** @description Whether a password (or API token) is stored. It is never returned. */
             readonly has_password?: boolean;
-            host: string;
+            host?: string;
             id: components["schemas"]["ResourceId"];
+            kind: components["schemas"]["TransportKind"];
             /**
              * Format: int32
-             * @description Connection pool size per sender replica.
+             * @description Per sender replica: SMTP connection pool size, or concurrent
+             *     requests to a provider API.
              */
             max_conns?: number;
             name: string;
             /** Format: int32 */
-            port: number;
+            port?: number;
             /**
              * Format: double
              * @description Cluster-wide target rate, split across active sender replicas. 0 is unlimited.
@@ -3370,23 +3376,47 @@ export interface components {
             status: components["schemas"]["TransportStatus"];
             transport_id: components["schemas"]["ResourceId"];
         };
+        /**
+         * @description `kind` decides which fields apply, and a field of the other kind is a
+         *     `422` rather than ignored:
+         *
+         *     * `smtp` (default): `host` and `port` are required, `tls`, `username`
+         *       and `password` are optional.
+         *     * `cloudflare`: `account_id` and `password` (an API token with the
+         *       *Email Sending Write* permission) are required.
+         *
+         *     `kind` cannot be changed after creation; an update may omit it.
+         */
         TransportInput: {
+            /** @description Cloudflare account ID, 32 lowercase hex characters. */
+            account_id?: string;
             domain_rate_per_second?: {
                 [key: string]: number;
             };
-            host: string;
+            host?: string;
+            kind?: components["schemas"]["TransportKind"];
             /** Format: int32 */
             max_conns?: number;
             name: string;
-            /** @description Encrypted at rest by the host's `SecretCipher`. Omit on update to keep the stored one. */
+            /**
+             * @description The SMTP password, or the API token for `cloudflare`. Encrypted at
+             *     rest by the host's `SecretCipher`. Omit on update to keep the
+             *     stored one.
+             */
             password?: string;
             /** Format: int32 */
-            port: number;
+            port?: number;
             /** Format: double */
             rate_per_second?: number;
             tls?: components["schemas"]["TLSMode"];
             username?: string;
         };
+        /**
+         * @description The protocol mail is handed over with: `smtp` (the default) or
+         *     `cloudflare`, the Cloudflare Email Service REST API (ADR-0020).
+         * @enum {string}
+         */
+        TransportKind: "smtp" | "cloudflare";
         TransportList: components["schemas"]["PageInfo"] & {
             items: components["schemas"]["Transport"][];
         };
@@ -3760,6 +3790,7 @@ export type SchemaTrackingConfig = components['schemas']['TrackingConfig'];
 export type SchemaTransport = components['schemas']['Transport'];
 export type SchemaTransportHealth = components['schemas']['TransportHealth'];
 export type SchemaTransportInput = components['schemas']['TransportInput'];
+export type SchemaTransportKind = components['schemas']['TransportKind'];
 export type SchemaTransportList = components['schemas']['TransportList'];
 export type SchemaTransportStatus = components['schemas']['TransportStatus'];
 export type SchemaTransportUpdate = components['schemas']['TransportUpdate'];

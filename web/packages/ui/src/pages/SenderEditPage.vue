@@ -20,6 +20,7 @@ import { useCursorList } from '../composables/useCursorList.js'
 import { useSendplane } from '../context.js'
 import { formatDateTime, shortId } from '../lib/format.js'
 import { isFromDomainNotOwned, isTransportNotAssignable } from '../lib/platform.js'
+import { transportEndpoint } from '../lib/transport.js'
 
 const props = defineProps<{ senderId?: string }>()
 
@@ -130,7 +131,7 @@ const transportOptions = computed(() =>
     .filter((transport) => !transport.shared)
     .map((transport) => ({
       value: transport.id ?? '',
-      label: `${transport.name} (${transport.host}:${transport.port})`,
+      label: `${transport.name} (${transportEndpoint(transport)})`,
     })),
 )
 

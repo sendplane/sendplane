@@ -18,7 +18,8 @@ import (
 type Failure struct {
 	Class store.ErrorClass
 	// Code is the SMTP reply code, or 0 for a failure that never got one
-	// (connection refused, timeout, TLS).
+	// (connection refused, timeout, TLS) and for a transport that does not
+	// speak SMTP: it is stored as smtp_code, where an HTTP status would lie.
 	Code int
 	// Enhanced is the RFC 3463 status ("4.7.0"), when the reply carried one.
 	Enhanced string
@@ -28,6 +29,13 @@ type Failure struct {
 	Rule string
 	Err  error
 }
+
+// classifiedError is a failure whose driver already knows its class, because
+// the service answered with its own error codes rather than an SMTP reply.
+// Classify returns the Failure as it is.
+type classifiedError struct{ f Failure }
+
+func (e *classifiedError) Error() string { return e.f.Message }
 
 // rule is one row of the classification table. A rule matches when every
 // non-empty condition it states matches; inside a condition the entries are
@@ -115,6 +123,12 @@ var enhancedRE = regexp.MustCompile(`^([245])\.([0-9]{1,3})\.([0-9]{1,3})\b`)
 func Classify(err error) Failure {
 	if err == nil {
 		return Failure{Class: store.ErrorClassNone}
+	}
+	var ce *classifiedError
+	if errors.As(err, &ce) {
+		f := ce.f
+		f.Err = err
+		return f
 	}
 	if f, ok := classifyNetwork(err); ok {
 		return f

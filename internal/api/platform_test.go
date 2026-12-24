@@ -241,7 +241,7 @@ func TestCreateSenderRefusesAFromDomainTheTenantDoesNotOwn(t *testing.T) {
 	e := newPlatformEnv(t, testCatalog())
 	e.seedSendingDomain("example.com")
 	tr := decodeInto[Transport](t, e.do(http.MethodPost, "/api/v1/transports", TransportInput{
-		Name: "relay", Host: "smtp.example.com", Port: 587,
+		Name: "relay", Host: ptr("smtp.example.com"), Port: ptr(int32(587)),
 	}), http.StatusCreated)
 
 	decodeError(t, e.do(http.MethodPost, "/api/v1/senders", SenderInput{
@@ -313,8 +313,8 @@ func TestSystemTenantSeesThePlatformInternals(t *testing.T) {
 	if found == nil {
 		t.Fatalf("the system tenant's transport list does not contain %s", sysTransport)
 	}
-	if found.Host != "relay.dev.local" {
-		t.Fatalf("host = %q, want the configured relay host", found.Host)
+	if deref(found.Host) != "relay.dev.local" {
+		t.Fatalf("host = %q, want the configured relay host", deref(found.Host))
 	}
 
 	snd := decodeInto[Sender](t, e.do(http.MethodGet, "/api/v1/senders/"+sysSender, nil,
@@ -338,7 +338,7 @@ func TestUpdatePlatformTransportIsReadOnly(t *testing.T) {
 	e := newPlatformEnv(t, testCatalog())
 
 	decodeError(t, e.do(http.MethodPut, "/api/v1/transports/"+sysTransport, TransportUpdate{
-		Name: "hijacked", Host: "relay.attacker.example", Port: 587,
+		Name: "hijacked", Host: ptr("relay.attacker.example"), Port: ptr(int32(587)),
 	}, asSystem()), http.StatusForbidden, ErrorCodePlatformReadOnly)
 }
 

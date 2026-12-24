@@ -425,6 +425,31 @@ func testTransports(t *testing.T, p store.Provider) {
 				store.TruncateTime(v.StatusUntil).Format(time.RFC3339Nano)
 		},
 	})
+
+	ctx := context.Background()
+	const accountID = "0123456789abcdef0123456789abcdef"
+	api := &store.Transport{
+		Name: "api", Kind: store.TransportCloudflare, AccountID: accountID,
+		Password: []byte("enc-token"),
+	}
+	must(t, "Create cloudflare", s.Transports().Create(ctx, api))
+	got, err := s.Transports().Get(ctx, api.ID)
+	must(t, "Get cloudflare", err)
+	eq(t, "kind", got.Kind, store.TransportCloudflare)
+	eq(t, "account id", got.AccountID, accountID)
+	must(t, "Update cloudflare", s.Transports().Update(ctx, got))
+	got, err = s.Transports().Get(ctx, api.ID)
+	must(t, "Get cloudflare after update", err)
+	eq(t, "kind after update", got.Kind, store.TransportCloudflare)
+	eq(t, "account id after update", got.AccountID, accountID)
+
+	// What a row written before the kind existed looks like.
+	old := &store.Transport{Name: "old", Host: "mail.example.com", Port: 25}
+	must(t, "Create without kind", s.Transports().Create(ctx, old))
+	got, err = s.Transports().Get(ctx, old.ID)
+	must(t, "Get without kind", err)
+	eq(t, "empty kind reads as smtp", got.Kind.Normalized(), store.TransportSMTP)
+	eq(t, "empty account id", got.AccountID, "")
 }
 
 func testSenders(t *testing.T, p store.Provider) {

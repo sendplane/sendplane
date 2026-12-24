@@ -3127,28 +3127,36 @@ components:
     Transport:
       type: object
       description: |
-        An SMTP account, its rate limits and its circuit state.
+        An account mail is handed over to, its rate limits and its circuit
+        state. `kind` decides which connection fields are present: `host`,
+        `port`, `tls` and `username` for `smtp`, `account_id` for `cloudflare`.
 
         A `shared` transport is the operator's, resolved from configuration
         and listed only for the system tenant: an ordinary tenant never sees
         the relay behind the shared sender it is allowed to use (ADR-0017).
-      required: [id, name, host, port, version]
+      required: [id, name, kind, version]
       properties:
         id: { $ref: '#/components/schemas/ResourceId' }
         shared: { $ref: '#/components/schemas/Shared' }
         name: { type: string }
+        kind: { $ref: '#/components/schemas/TransportKind' }
         host: { type: string }
         port: { type: integer, format: int32, minimum: 1, maximum: 65535 }
         tls: { $ref: '#/components/schemas/TLSMode' }
         username: { type: string }
+        account_id:
+          type: string
+          description: Provider account ID. `cloudflare` only.
         has_password:
           type: boolean
           readOnly: true
-          description: Whether a password is stored. The password itself is never returned.
+          description: Whether a password (or API token) is stored. It is never returned.
         max_conns:
           type: integer
           format: int32
-          description: Connection pool size per sender replica.
+          description: |
+            Per sender replica: SMTP connection pool size, or concurrent
+            requests to a provider API.
         rate_per_second:
           type: number
           format: double
@@ -3168,19 +3176,45 @@ components:
         created_at: { type: string, format: date-time, readOnly: true }
         updated_at: { type: string, format: date-time, readOnly: true }
 
+    TransportKind:
+      type: string
+      enum: [smtp, cloudflare]
+      x-enum-varnames: [TransportKindSMTP, TransportKindCloudflare]
+      description: |
+        The protocol mail is handed over with: `smtp` (the default) or
+        `cloudflare`, the Cloudflare Email Service REST API (ADR-0020).
+
     TransportInput:
       type: object
-      required: [name, host, port]
+      description: |
+        `kind` decides which fields apply, and a field of the other kind is a
+        `422` rather than ignored:
+
+        * `smtp` (default): `host` and `port` are required, `tls`, `username`
+          and `password` are optional.
+        * `cloudflare`: `account_id` and `password` (an API token with the
+          *Email Sending Write* permission) are required.
+
+        `kind` cannot be changed after creation; an update may omit it.
+      required: [name]
       properties:
         name: { type: string, minLength: 1 }
-        host: { type: string, minLength: 1 }
+        kind: { $ref: '#/components/schemas/TransportKind' }
+        host: { type: string }
         port: { type: integer, format: int32, minimum: 1, maximum: 65535 }
         tls: { $ref: '#/components/schemas/TLSMode' }
         username: { type: string }
+        account_id:
+          type: string
+          pattern: '^[0-9a-f]{32}$'
+          description: Cloudflare account ID, 32 lowercase hex characters.
         password:
           type: string
           writeOnly: true
-          description: Encrypted at rest by the host's `SecretCipher`. Omit on update to keep the stored one.
+          description: |
+            The SMTP password, or the API token for `cloudflare`. Encrypted at
+            rest by the host's `SecretCipher`. Omit on update to keep the
+            stored one.
         max_conns: { type: integer, format: int32, minimum: 1 }
         rate_per_second: { type: number, format: double, minimum: 0 }
         domain_rate_per_second:

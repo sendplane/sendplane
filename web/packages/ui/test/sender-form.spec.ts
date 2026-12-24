@@ -16,6 +16,7 @@ const sharedTransport: Transport = {
   id: 'sys:relay',
   shared: true,
   name: 'Platform relay',
+  kind: 'smtp',
   host: 'relay.example.com',
   port: 587,
   version: 1,
@@ -24,6 +25,7 @@ const sharedTransport: Transport = {
 const ownTransport: Transport = {
   id: '0191f3d2-9c4e-7a1b-8f00-2b6c1d8e4a01',
   name: 'Own relay',
+  kind: 'smtp',
   host: 'smtp.acme.test',
   port: 587,
   version: 2,
